@@ -2,6 +2,7 @@ import json
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 from handkitectl import DriverError, Session
 
@@ -22,6 +23,46 @@ class Fake(Session):
 
 
 class DriverTests(unittest.TestCase):
+    def test_notes_outcome_consumes_the_actual_observation_reply(self):
+        from test_notes_delete_proof import fixtures
+        creation, deletion, observation = fixtures()
+        session = Fake([observation["result"]])
+        with patch("notes_delete_proof.time.time", return_value=0.6):
+            proof = session.observe_notes_delete_proof(creation, deletion)
+        self.assertEqual(proof["semantic_outcome"], "absent")
+        self.assertEqual(proof["delete_effect"], "unconfirmed")
+        self.assertEqual(len(session.calls), 1)
+        self.assertEqual(session.calls[0][1]["name"], "handkite_observe")
+        self.assertFalse(session.control)
+
+    def test_notes_outcome_uses_one_full_read_and_no_input_or_delta(self):
+        session = Fake([result({"metadata": {"revision": 12}, "targets": []})])
+        session.target_revision, session.revision = 11, 11
+        session.targets = [{"target_id": "old"}]
+        proof = session.observe_notes_delete_proof({}, {})
+        self.assertEqual(proof["semantic_outcome"], "unknown")
+        self.assertEqual(session.calls, [("tools/call", {"name": "handkite_observe",
+                         "arguments": {"targets": True, "tree_format": "full", "image": "omit"}})])
+        self.assertFalse(session.control)
+        self.assertNotIn("notes_search_proof", session.calls[0][1]["arguments"])
+
+    def test_notes_outcome_never_retries_transport_failure(self):
+        class Broken(Fake):
+            def _rpc(self, method, params):
+                self.calls.append((method, params))
+                raise DriverError("mcp_exchange_uncertain_no_replay")
+        session = Broken([])
+        with self.assertRaisesRegex(DriverError, "mcp_exchange_uncertain_no_replay"):
+            session.observe_notes_delete_proof({}, {})
+        self.assertEqual(len(session.calls), 1)
+        self.assertFalse(session.control)
+
+    def test_notes_outcome_with_existing_uncertainty_sends_nothing(self):
+        session = Fake([]);session.poisoned = True
+        with self.assertRaisesRegex(DriverError, "session_uncertain_close_without_replay"):
+            session.observe_notes_delete_proof({}, {})
+        self.assertEqual(session.calls, [])
+
     def test_alert_namespace_never_reuses_an_ordinary_revision(self):
         session = Fake([])
         session.control = True

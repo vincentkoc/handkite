@@ -254,6 +254,23 @@ class Session:
         """Opt in to native one-use handles, distinct from presentation eN IDs."""
         return self.call("handkite_observe", {"targets": True, "tree_format": "elements", "image": "omit"})
 
+    def observe_notes_delete_proof(self, creation, deletion):
+        """One read-only outcome check; never searches, taps, or retries.
+
+        The caller must already be in the exact-marker Notes search scope.
+        Missing backend ownership/paired-search provenance returns unknown;
+        a full tree alone does not prove that a note was deleted.
+        """
+        from notes_delete_proof import qualify_delete
+        if self.poisoned:
+            raise DriverError("session_uncertain_close_without_replay")
+        # Request full producer evidence rather than a delta against old handles.
+        # This is not a fresh-native claim: the qualifier also needs producer
+        # provenance that rules out cached or viewport-only evidence.
+        self.target_revision, self.targets = None, []
+        observed = self.call("handkite_observe", {"targets": True, "tree_format": "full", "image": "omit"})
+        return qualify_delete(creation, deletion, observed)
+
     def close(self):
         if self.process is None:
             return
