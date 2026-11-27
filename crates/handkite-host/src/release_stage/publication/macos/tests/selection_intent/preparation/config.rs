@@ -80,6 +80,7 @@ async fn already_changed_config_refuses_before_any_write_or_signer_check() {
                 check: Some(&mut |_| panic!("changed agreement reached signer verification")),
                 fault: None,
                 nonce: Some([0x31; 16]),
+                recovery_sync_error: None,
             },
         )
         .await
@@ -177,6 +178,7 @@ async fn config_drift_during_initial_or_final_signer_checks_refuses_preparation(
                     }),
                     fault: None,
                     nonce: Some([0x31; 16]),
+                    recovery_sync_error: None,
                 },
             )
             .await

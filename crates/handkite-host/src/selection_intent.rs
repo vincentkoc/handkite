@@ -38,7 +38,9 @@ use crate::installer_lock::InstallerLock;
 use crate::release_stage::PublishedRelease;
 use serde::{Deserialize, Serialize};
 
+mod recovery;
 mod update;
+pub use recovery::{inspect_update_pending, resume_update};
 pub use update::{
     SelectionFailure, SelectionPhase, SelectionStage, UpdateOperation, select_update,
 };

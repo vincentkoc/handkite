@@ -10,6 +10,7 @@ mod device_admission;
 mod initial;
 mod job_admission;
 mod pending;
+mod recovery;
 mod retirement;
 mod update;
 
@@ -44,6 +45,7 @@ async fn prepare<'held, 'lock>(
             check: Some(&mut check),
             fault: Some(fault),
             nonce: Some([0x31; 16]),
+            recovery_sync_error: None,
         },
     )
     .await
@@ -74,6 +76,7 @@ async fn random_names_are_bounded_and_zero_id_never_creates_entries() {
                 check: Some(&mut check),
                 fault: None,
                 nonce,
+                recovery_sync_error: None,
             },
         )
         .await;
@@ -553,6 +556,7 @@ async fn final_signer_cannot_hide_changes_to_the_earlier_pair_or_journal() {
                 check: Some(&mut checker),
                 fault: None,
                 nonce: Some([0x31; 16]),
+                recovery_sync_error: None,
             },
         )
         .await

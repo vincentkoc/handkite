@@ -24,6 +24,7 @@ mod release_input;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Outcome {
     Selected,
+    Inspected(selection_intent::Observation),
     Invalid,
     SetupRejected,
     PreviousRejected,
@@ -34,10 +35,24 @@ enum Outcome {
         phase: SelectionPhase,
         may_be_applied: bool,
         residue: bool,
+        reason: &'static str,
     },
 }
 
-fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<UpdateOperation> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Select,
+    Inspect([u8; 32]),
+    Resume([u8; 32]),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Request {
+    operation: UpdateOperation,
+    mode: Mode,
+}
+
+fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<Request> {
     if args.next()?.as_os_str() != "--operation" {
         return None;
     }
@@ -51,7 +66,24 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Option<UpdateOperation
             return None;
         }
     }
-    args.next().is_none().then_some(operation)
+    let mode = match args.next() {
+        None => Mode::Select,
+        Some(flag) => {
+            let digest =
+                handkite_host::current_selection::parse_target(args.next()?.to_str()?.as_bytes())
+                    .ok()?;
+            let mode = match flag.to_str()? {
+                "--inspect-pending" => Mode::Inspect(digest),
+                "--resume-pending" => Mode::Resume(digest),
+                _ => return None,
+            };
+            if args.next().is_some() {
+                return None;
+            }
+            mode
+        }
+    };
+    Some(Request { operation, mode })
 }
 
 fn duplicate(fd: i32) -> Option<File> {
@@ -78,7 +110,7 @@ fn main() -> ExitCode {
 }
 
 fn execute(
-    operation: UpdateOperation,
+    request: Request,
     destination_pin: release_input::Envelope<'_>,
     previous_pin: release_input::Envelope<'_>,
     expected: &DeviceBinding,
@@ -105,6 +137,18 @@ fn execute(
     ) else {
         return Outcome::DestinationRejected;
     };
+    if let Mode::Inspect(digest) = request.mode {
+        return match selection_intent::inspect_update_pending(
+            &owner,
+            request.operation,
+            &digest,
+            &mut previous,
+            &mut destination,
+        ) {
+            Ok(observation) => Outcome::Inspected(observation),
+            Err(failure) => failed(failure),
+        };
+    }
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -115,29 +159,75 @@ fn execute(
         let Ok(agreement) = DeviceAgreement::observe(&owner, expected).await else {
             return Outcome::DeviceRejected;
         };
-        match selection_intent::select_update(
-            &owner,
-            agreement,
-            operation,
-            &mut previous,
-            &mut destination,
-        )
-        .await
-        {
+        let result = match request.mode {
+            Mode::Select => {
+                selection_intent::select_update(
+                    &owner,
+                    agreement,
+                    request.operation,
+                    &mut previous,
+                    &mut destination,
+                )
+                .await
+            }
+            Mode::Resume(digest) => {
+                selection_intent::resume_update(
+                    &owner,
+                    agreement,
+                    request.operation,
+                    &digest,
+                    &mut previous,
+                    &mut destination,
+                )
+                .await
+            }
+            Mode::Inspect(_) => unreachable!(),
+        };
+        match result {
             Ok(()) => Outcome::Selected,
-            Err(failure) => Outcome::Failed {
-                stage: failure.stage(),
-                phase: failure.phase(),
-                may_be_applied: failure.selection_may_be_applied(),
-                residue: failure.has_residue(),
-            },
+            Err(failure) => failed(failure),
         }
     })
+}
+
+fn failed(failure: selection_intent::SelectionFailure) -> Outcome {
+    Outcome::Failed {
+        stage: failure.stage(),
+        phase: failure.phase(),
+        may_be_applied: failure.selection_may_be_applied(),
+        residue: failure.has_residue(),
+        reason: failure.reason(),
+    }
+}
+
+// SelectionFailure reasons come only from fixed native producer literals.
+// Encode them as one bounded protocol token, never Debug/display any evidence.
+fn reason_code(reason: &'static str) -> String {
+    if reason.is_empty()
+        || reason.len() > 128
+        || !reason
+            .bytes()
+            .all(|b| b.is_ascii_alphabetic() || b.is_ascii_digit() || b == b' ' || b == b'-')
+    {
+        return "unclassified_native_refusal".into();
+    }
+    reason.to_ascii_lowercase().replace([' ', '-'], "_")
 }
 
 fn report(outcome: Outcome, output: &mut impl Write) -> u8 {
     let (code, message) = match outcome {
         Outcome::Selected => (0, "update_select=selected\n".into()),
+        Outcome::Inspected(observation) => (
+            0,
+            format!(
+                "update_select=inspected observation={}\n",
+                match observation {
+                    selection_intent::Observation::PreviousSelection => "previous",
+                    selection_intent::Observation::DestinationSelection => "destination",
+                    selection_intent::Observation::IndeterminateConflict => "conflict",
+                }
+            ),
+        ),
         Outcome::Invalid => (2, "update_select=invalid\n".into()),
         Outcome::SetupRejected => (1, "update_select=reject stage=setup\n".into()),
         Outcome::PreviousRejected => (1, "update_select=reject stage=previous_release\n".into()),
@@ -150,8 +240,10 @@ fn report(outcome: Outcome, output: &mut impl Write) -> u8 {
             phase,
             may_be_applied,
             residue,
+            reason,
         } => {
             let stage = match stage {
+                SelectionStage::Recovery => "recovery",
                 SelectionStage::Preparation => "preparation",
                 SelectionStage::Commit => "commit",
                 SelectionStage::Retirement => "retirement",
@@ -164,7 +256,9 @@ fn report(outcome: Outcome, output: &mut impl Write) -> u8 {
             };
             let applied = if !may_be_applied {
                 "no"
-            } else if stage == "commit" && phase == SelectionPhase::Uncertain {
+            } else if (stage == "commit" || stage == "recovery")
+                && phase == SelectionPhase::Uncertain
+            {
                 "unknown"
             } else {
                 "yes"
@@ -172,9 +266,10 @@ fn report(outcome: Outcome, output: &mut impl Write) -> u8 {
             (
                 if may_be_applied { 3 } else { 1 },
                 format!(
-                    "update_select={} stage={stage} phase={phase_name} applied={applied} residue={}\n",
+                    "update_select={} stage={stage} phase={phase_name} applied={applied} residue={} reason={}\n",
                     if may_be_applied { "unknown" } else { "reject" },
                     if residue { "present" } else { "absent" },
+                    reason_code(reason),
                 ),
             )
         }

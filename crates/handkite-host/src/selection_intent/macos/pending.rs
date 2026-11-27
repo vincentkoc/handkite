@@ -2,11 +2,25 @@ use super::*;
 use journal::Journal;
 
 pub(in crate::selection_intent) struct Pending<'held, 'lock> {
-    inspection: Inspection<'held, 'lock>,
-    journal: Journal,
+    pub(super) inspection: Inspection<'held, 'lock>,
+    pub(super) journal: Journal,
 }
 
 impl Pending<'_, '_> {
+    pub(in crate::selection_intent) fn require_pin(
+        &self,
+        operation: Operation,
+        digest: &ManifestDigest,
+    ) -> Result<(), &'static str> {
+        self.custody()?;
+        if self.inspection.inner.intent.operation != operation
+            || !self.journal.matches_digest(digest)
+        {
+            return Err("pending selection pin mismatch");
+        }
+        Ok(())
+    }
+
     fn custody(&self) -> Result<(), &'static str> {
         let retained = &self.inspection.inner;
         retained.owner.revalidate()?;

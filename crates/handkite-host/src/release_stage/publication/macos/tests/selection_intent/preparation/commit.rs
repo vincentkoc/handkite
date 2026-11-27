@@ -228,10 +228,21 @@ async fn checked_delta_rejects_unrelated_changes_and_moved_link_drift() {
                                 symlink(target, path).unwrap();
                             }
                             _ => {
+                                let before = fs::symlink_metadata(parent.join("current")).unwrap();
+                                let changed_mode = (before.mode() & 0o777) ^ 0o100;
                                 let path =
                                     CString::new(parent.join("current").as_os_str().as_bytes())
                                         .unwrap();
-                                assert_eq!(unsafe { libc::lchmod(path.as_ptr(), 0o700) }, 0);
+                                assert_eq!(
+                                    unsafe {
+                                        libc::lchmod(path.as_ptr(), changed_mode as libc::mode_t)
+                                    },
+                                    0
+                                );
+                                assert_ne!(
+                                    fs::symlink_metadata(parent.join("current")).unwrap().mode(),
+                                    before.mode()
+                                );
                             }
                         }
                     }
@@ -240,7 +251,9 @@ async fn checked_delta_rejects_unrelated_changes_and_moved_link_drift() {
                 None,
             )
             .await;
-            let error = result.err().unwrap();
+            let error = result
+                .err()
+                .unwrap_or_else(|| panic!("point {point:?} mutation {mutation} was accepted"));
             assert_eq!(
                 error.phase(),
                 if point == Point::Renamed {

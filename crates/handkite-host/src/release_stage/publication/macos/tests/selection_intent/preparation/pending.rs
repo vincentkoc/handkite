@@ -1,7 +1,7 @@
 use super::*;
 use crate::selection_intent::macos::pending;
 
-async fn fixture_pending(operation: Operation, committed: bool) -> (Fixture, Vec<u8>) {
+pub(super) async fn fixture_pending(operation: Operation, committed: bool) -> (Fixture, Vec<u8>) {
     let (fixture, bytes) = setup(operation);
     {
         let agreement = device::observe(&fixture.owner).await;
@@ -39,7 +39,7 @@ async fn fixture_pending(operation: Operation, committed: bool) -> (Fixture, Vec
 
 type Entry = (std::path::PathBuf, Fingerprint, Vec<u8>);
 
-fn inventory(fixture: &Fixture) -> Vec<Entry> {
+pub(super) fn inventory(fixture: &Fixture) -> Vec<Entry> {
     fn visit(path: &Path, entries: &mut Vec<Entry>) {
         let metadata = fs::symlink_metadata(path).unwrap();
         let bytes = if metadata.is_file() {

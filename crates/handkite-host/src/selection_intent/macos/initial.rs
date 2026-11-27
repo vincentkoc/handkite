@@ -21,7 +21,11 @@ pub(crate) async fn select<'lock>(
     .await
     .map_err(|failure| InitialSelectionFailure {
         stage: match failure.stage() {
-            SelectionStage::Preparation => InitialSelectionStage::Preparation,
+            // Initial selection never reconstructs pending state. Preserve the
+            // conservative application flag if a future coordinator returns it.
+            SelectionStage::Recovery | SelectionStage::Preparation => {
+                InitialSelectionStage::Preparation
+            }
             SelectionStage::Commit => InitialSelectionStage::Commit,
             SelectionStage::Retirement => InitialSelectionStage::Retirement,
             SelectionStage::Verification => InitialSelectionStage::Verification,

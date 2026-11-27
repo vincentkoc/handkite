@@ -8,7 +8,7 @@ pub enum UpdateOperation {
 }
 
 impl UpdateOperation {
-    fn operation(self) -> Operation {
+    pub(super) fn operation(self) -> Operation {
         match self {
             Self::Upgrade => Operation::Upgrade,
             Self::Rollback => Operation::Rollback,
@@ -18,6 +18,7 @@ impl UpdateOperation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectionStage {
+    Recovery,
     Preparation,
     Commit,
     Retirement,
@@ -37,9 +38,15 @@ pub struct SelectionFailure {
     pub(super) stage: SelectionStage,
     pub(super) phase: SelectionPhase,
     pub(super) has_residue: bool,
+    pub(super) reason: &'static str,
 }
 
 impl SelectionFailure {
+    /// A fixed producer reason; never a path, device value, or caller payload.
+    pub fn reason(&self) -> &'static str {
+        self.reason
+    }
+
     pub fn stage(&self) -> SelectionStage {
         self.stage
     }
@@ -51,6 +58,8 @@ impl SelectionFailure {
     /// Retirement and verification happen only after a successful selection commit.
     pub fn selection_may_be_applied(&self) -> bool {
         match self.stage {
+            // Failed pending reconciliation cannot certify its history.
+            SelectionStage::Recovery => true,
             SelectionStage::Preparation => false,
             SelectionStage::Commit => self.phase != SelectionPhase::Before,
             SelectionStage::Retirement | SelectionStage::Verification => true,
@@ -101,6 +110,7 @@ pub async fn select_update<'held, 'lock>(
             stage: SelectionStage::Preparation,
             phase: SelectionPhase::Before,
             has_residue: false,
+            reason: "selection update requires macOS",
         })
     }
 }

@@ -9,6 +9,8 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::MetadataExt;
 
 pub(crate) mod commit;
+mod recovery;
+pub(crate) use recovery::resume;
 mod parent_change;
 use journal::Journal;
 use parent_change::BeforeChange;
@@ -33,11 +35,19 @@ pub(crate) enum Point {
 type Fault<'a> = &'a mut dyn FnMut(Point) -> Result<(), &'static str>;
 
 #[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecoverySync {
+    Journal,
+    Parent,
+}
+
+#[cfg(test)]
 pub(crate) struct Hooks<'a> {
     pub(crate) check: Option<Check<'a>>,
     pub(crate) device: Option<crate::device_agreement::tests::Fake>,
     pub(crate) fault: Option<Fault<'a>>,
     pub(crate) nonce: Option<[u8; 16]>,
+    pub(crate) recovery_sync_error: Option<RecoverySync>,
 }
 
 #[cfg(test)]
@@ -48,6 +58,7 @@ impl Hooks<'_> {
             device: None,
             fault: None,
             nonce: None,
+            recovery_sync_error: None,
         }
     }
     fn at(&mut self, point: Point) -> Result<(), &'static str> {

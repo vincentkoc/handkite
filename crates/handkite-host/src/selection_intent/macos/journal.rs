@@ -64,6 +64,18 @@ pub(super) struct Journal {
 }
 
 impl Journal {
+    pub(super) fn sync(&self, parent: &File) -> Result<(), &'static str> {
+        self.check(parent)?;
+        self.file
+            .sync_all()
+            .map_err(|_| "selection journal sync failed")?;
+        self.check(parent)
+    }
+
+    pub(super) fn matches_digest(&self, expected: &ManifestDigest) -> bool {
+        ring::digest::digest(&ring::digest::SHA256, &self.bytes).as_ref() == expected
+    }
+
     pub(super) fn open_existing(parent: &File) -> Result<(Self, Intent), &'static str> {
         let mut file = open_at(parent.as_raw_fd(), JOURNAL, false)?;
         let size =

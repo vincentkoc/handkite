@@ -82,7 +82,10 @@ fn arguments_require_an_explicit_operation_and_exact_descriptors() {
         ];
         assert_eq!(
             arguments(args.map(OsString::from).into_iter()),
-            Some(operation)
+            Some(Request {
+                operation,
+                mode: Mode::Select
+            })
         );
     }
     for args in [
@@ -258,6 +261,13 @@ fn open_pipes_refuse_without_reading() {
 fn failure_output_distinguishes_phase_from_selection_application() {
     for (stage, phase, applied, expected, code) in [
         (
+            SelectionStage::Recovery,
+            SelectionPhase::Uncertain,
+            true,
+            "unknown stage=recovery phase=uncertain applied=unknown",
+            3,
+        ),
+        (
             SelectionStage::Preparation,
             SelectionPhase::Before,
             false,
@@ -321,7 +331,8 @@ fn failure_output_distinguishes_phase_from_selection_application() {
                     stage,
                     phase,
                     may_be_applied: applied,
-                    residue: true
+                    residue: true,
+                    reason: "selection fixture refusal"
                 },
                 &mut output
             ),
@@ -329,7 +340,8 @@ fn failure_output_distinguishes_phase_from_selection_application() {
         );
         assert_eq!(
             output,
-            format!("update_select={expected} residue=present\n").into_bytes()
+            format!("update_select={expected} residue=present reason=selection_fixture_refusal\n")
+                .into_bytes()
         );
     }
     struct Broken;
@@ -342,4 +354,75 @@ fn failure_output_distinguishes_phase_from_selection_application() {
         }
     }
     assert_eq!(report(Outcome::Selected, &mut Broken), 3);
+}
+
+#[test]
+fn recovery_modes_require_one_exact_digest_and_never_imply_selection() {
+    for flag in ["--inspect-pending", "--resume-pending"] {
+        let mut args: Vec<OsString> = [
+            "--operation",
+            "upgrade",
+            "--binding-fd",
+            "3",
+            "--previous-fd",
+            "4",
+            flag,
+        ]
+        .map(Into::into)
+        .to_vec();
+        args.push("ab".repeat(32).into());
+        assert_eq!(
+            arguments(args.clone().into_iter()),
+            Some(Request {
+                operation: UpdateOperation::Upgrade,
+                mode: if flag == "--inspect-pending" {
+                    Mode::Inspect([0xab; 32])
+                } else {
+                    Mode::Resume([0xab; 32])
+                },
+            })
+        );
+        args.push("--retry".into());
+        assert!(arguments(args.into_iter()).is_none());
+        for bad in ["", "ab", &"AB".repeat(32), &"zz".repeat(32)] {
+            assert!(
+                arguments(
+                    [
+                        "--operation",
+                        "upgrade",
+                        "--binding-fd",
+                        "3",
+                        "--previous-fd",
+                        "4",
+                        flag,
+                        bad
+                    ]
+                    .map(Into::into)
+                    .into_iter()
+                )
+                .is_none()
+            );
+        }
+    }
+    let mut output = Vec::new();
+    assert_eq!(
+        report(
+            Outcome::Inspected(selection_intent::Observation::PreviousSelection),
+            &mut output
+        ),
+        0
+    );
+    assert_eq!(output, b"update_select=inspected observation=previous\n");
+    assert_eq!(
+        reason_code("pending candidate identity mismatch"),
+        "pending_candidate_identity_mismatch"
+    );
+    assert_eq!(
+        reason_code("Handkite account-domain job is loaded or unknown"),
+        "handkite_account_domain_job_is_loaded_or_unknown"
+    );
+    assert_eq!(
+        reason_code("/private/fixture"),
+        "unclassified_native_refusal"
+    );
 }

@@ -43,7 +43,22 @@ pub(crate) async fn select<'lock>(
         stage: SelectionStage::Preparation,
         phase: SelectionPhase::Before,
         has_residue: !failure.residue_candidates().is_empty(),
+        reason: failure.reason(),
     })?;
+    finish(
+        owner,
+        prepared,
+        #[cfg(test)]
+        hooks,
+    )
+    .await
+}
+
+pub(crate) async fn finish<'lock>(
+    owner: &'lock InstallerLock,
+    prepared: PreparedSelection<'_, 'lock>,
+    #[cfg(test)] hooks: &mut Hooks<'_>,
+) -> Result<(), SelectionFailure> {
     let committed = commit::commit(
         prepared,
         #[cfg(test)]
@@ -58,6 +73,7 @@ pub(crate) async fn select<'lock>(
             CommitPhase::UncertainCommit => SelectionPhase::Uncertain,
         },
         has_residue: !failure.residue_candidates().is_empty(),
+        reason: failure.reason(),
     })?;
     let mut retired = retirement::retire(
         committed,
@@ -73,22 +89,24 @@ pub(crate) async fn select<'lock>(
             RetirementPhase::Uncertain => SelectionPhase::Uncertain,
         },
         has_residue: !failure.residue_candidates().is_empty(),
+        reason: failure.reason(),
     })?;
 
-    let verify = || SelectionFailure {
+    let verify = |reason| SelectionFailure {
         stage: SelectionStage::Verification,
         phase: SelectionPhase::Applied,
         has_residue: true,
+        reason,
     };
-    owner.require_jobs_absent().map_err(|_| verify())?;
+    owner.require_jobs_absent().map_err(verify)?;
     // Recheck the retained selection after the potentially blocking job observation.
     #[cfg(test)]
     if let Some(check) = hooks.final_check.as_mut() {
-        retirement::revalidate_for_test(&mut retired, &mut **check).map_err(|_| verify())?;
+        retirement::revalidate_for_test(&mut retired, &mut **check).map_err(verify)?;
     } else {
-        retired.revalidate().map_err(|_| verify())?;
+        retired.revalidate().map_err(verify)?;
     }
     #[cfg(not(test))]
-    retired.revalidate().map_err(|_| verify())?;
+    retired.revalidate().map_err(verify)?;
     Ok(())
 }
