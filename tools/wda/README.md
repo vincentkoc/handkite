@@ -65,3 +65,31 @@ Focused offline checks are `python3 -m unittest discover -s tools/wda -p test_bu
 and `python3 -m unittest discover -s tools/wda -p test_verify.py`. Run them with
 `/usr/bin/python3 -B` to cover native Python 3.9 compatibility. Passing host
 fixtures does not qualify Xcode compilation, signing, installation or input.
+
+## GUI signer failures before claim
+
+An operator wrapper must report a failed precondition even when it has not
+created its claim. `gui_report.report_preclaim_failure` publishes a distinct
+`preclaim-failure.json` and returns exit status 1. Pass an already qualified,
+held namespace directory descriptor and the existing ancestor/ACL custody
+validator. The validator must return `None` on success and raise on failure;
+it checks namespace custody, not the preconditions being diagnosed. No
+directory is created, existing receipt replaced, or partial evidence deleted.
+
+Set a fixed stage immediately before each precondition. In the outer failure
+handler, call the helper only while `claim_owned is False`, then exit with its
+returned status. Keep post-claim handling unchanged. The helper records only a
+fixed phase, stage and allowlisted exception type; messages, command arguments,
+paths and account values are omitted. If publication or a custody check fails,
+stderr retains the redacted original failure with `failure_receipt: unavailable`.
+An unqualified bootstrap must likewise exit nonzero rather than writing into
+an untrusted namespace.
+
+Collectors should recognize the separate failure receipt without waiting for
+a successful claim. It describes only the reporting actor: reconcile existing
+claim, child and result state before classification. It never proves that no
+other actor ran, grants admission, authorizes replay, or replaces the original
+signing/ownership/capacity guards. A publication race is unavailable evidence.
+
+Run its filesystem and process fixtures with
+`/usr/bin/python3 -B -m unittest discover -s tools/wda -p test_gui_report.py`.
