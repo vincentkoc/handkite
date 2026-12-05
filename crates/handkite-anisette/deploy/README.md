@@ -135,6 +135,77 @@ tested Caddy version and binary provenance.
 6. After verifying the target Mac account has no existing Anisette reservation, explicitly run `handkite-anisette-provision-once --origin https://anisette.example.invalid --cert PRIVATE_CERT --key PRIVATE_KEY` once, with the same origin. The command records that origin in a durable reservation before any Apple or sidecar request. A failure or uncertain result preserves it; do not repeat the command, delete the reservation, or provision another identity by inference. Success prints `anisette_provisioning=ready` without exposing state. The client forwards `X-Apple-I-MD-RINFO` from Apple's finish-provisioning `Response` plist dictionary for the macOS backend.
 7. Run `handkite-anisette-doctor --origin https://anisette.example.invalid --cert PRIVATE_CERT --key PRIVATE_KEY --headers` to load the ready state and request fresh headers. Success prints `anisette_headers=valid` without displaying the headers. This verifies the client-to-sidecar header route, not an authenticated Apple request or a signed runner. Qualify an actual signing consumer separately before routing production signing to this server.
 
+## Credential rotation
+
+This procedure is prepared, not live-qualified. It applies only after the host,
+origin, client and initial signing consumer have passed the admission steps
+above. A successful TLS handshake or fresh headers alone do not prove a signing
+consumer works.
+
+The checked-in proxy trusts a client CA and has no custom revocation verifier.
+Issuing a replacement client certificate does not invalidate the old one.
+[Caddy's client-auth contract](https://caddyserver.com/docs/caddyfile/directives/tls)
+separates CA trust from optional revocation verification. Do not describe local
+key deletion or a replacement leaf certificate as server-side revocation.
+
+1. Stop new signing work and identify all authorized clients. Record the current
+   image digest, proxy configuration hash, public certificate fingerprints and
+   expiry dates. Preserve an owner-controlled backup of the existing state and
+   private credentials outside Git and agent workspaces. Do not record key
+   contents, generated headers or provisioning blobs.
+   Wait for active provisioning or signing to finish. An uncertain result keeps
+   its existing reservation and stops the operation; do not replay it.
+2. Have the existing PKI owner issue the replacement client key and certificate.
+   Stage them under the Mac service owner's private directory without replacing
+   the active pair. Preserve the same final origin and existing provisioned
+   identity. Do not run provisioning again as part of TLS credential rotation.
+3. For routine leaf renewal under the same trusted CA, use the new pair with
+   the existing doctor commands: first client-info, then fresh headers. Run the
+   already-authorized signing-consumer qualification before selecting the new
+   pair. Keep the old pair available for rollback until that qualification
+   finishes; it remains trusted until expiry or a separate revocation action.
+4. For CA retirement only, first review the effect on every client that
+   shares it. Stage a trust file containing both old and new CA certificates,
+   validate the proxy configuration, and apply it through the admitted proxy
+   service owner. Caddy's file trust pool accepts PEM certificate files; keep
+   private CA keys off the proxy. Qualify every replacement client before
+   removing the old CA from that trust file and applying the final configuration.
+   After each trust-file change, have the proxy owner force a reload using the
+   service's active configuration. For the Caddy CLI, add `--force` to the
+   existing reload command. Caddy reads the PEM when it provisions the trust
+   pool and can skip an ordinary reload if only the PEM contents changed.
+   See the [Caddy reload documentation](https://caddyserver.com/docs/command-line#caddy-reload).
+5. For CA retirement only, prove that the new client still succeeds and a fresh
+   connection using the old client fails after old-CA removal. Also verify rejection without a client
+   certificate and with an unrelated certificate. Configuration reload alone
+   is not proof that previously established connections have closed: explicitly
+   drain them through the admitted service lifecycle and verify their absence.
+   Keep the route unavailable if that boundary cannot be proved.
+   A shared proxy needs its owner's maintenance approval before interrupting
+   other sites or clients.
+6. Retire old credential files only through their owner after the new consumer
+   qualifies and, for CA retirement, the rejection checks pass. Routine same-CA
+   renewal does not revoke an old certificate; it remains trusted until expiry
+   or a separately qualified revocation action. Record the public fingerprints,
+   configuration hashes, check outcomes and rollback disposition without
+   sensitive payloads.
+
+For suspected key compromise, do not use routine overlap or restore the exposed
+key as rollback. Keep the route unavailable while the owner replaces the affected
+trust boundary and drains existing connections. A custom leaf-revocation scheme
+would require a separately reviewed verifier; this bundle does not provide one.
+
+Origin-server certificate renewal is separate from client credential rotation.
+Retain the final hostname and normal server-identity verification, check the
+renewed chain and expiry from the device Mac, then repeat authenticated
+client-info, headers and signing-consumer checks. Never disable TLS verification
+to make renewal pass.
+
+Opaque Anisette identity replacement is also separate. A failed rotation must
+not delete its reservation, empty the data directory, change provider or trigger
+automatic re-provisioning. Such a change needs explicit owner review and its own
+one-shot qualification.
+
 ## Rollback
 
 Stop the proxy route first, then the sidecar. Preserve the data directory and its exact image digest for diagnosis. Restore the previous pinned image and proxy configuration only after verifying their preimages and the persistent identity. Never delete or re-provision the identity as an automatic retry. Enable an automatic restart policy only after the initial identity and restart behavior are independently qualified.
