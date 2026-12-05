@@ -12,6 +12,38 @@ SCRIPT = Path(__file__).with_name("check_source_text.py")
 
 
 class SourceTextTests(unittest.TestCase):
+    def test_ocr_recognition_data_is_preserved(self):
+        path = "crates/handkite-host/src/wda_adapter/ocr.rs"
+        source = (SCRIPT.parent.parent / path).read_text()
+        self.assertEqual(self.fixture_scan(source, path=path, raw=True).returncode, 0)
+
+    def test_ocr_data_exception_does_not_admit_comments_or_new_labels(self):
+        path = "crates/handkite-host/src/wda_adapter/ocr.rs"
+        source = (SCRIPT.parent.parent / path).read_text()
+        for changed in (source + "// " + chr(0x6c49) + "\n",
+                        source + '// "\u9a8c\u8bc1\u7801"\n',
+                        source + 'fn failure() { panic!("\u9a8c\u8bc1\u7801"); }\n',
+                        source.replace('        "\u9a8c\u8bc1\u7801",',
+                                       '        /*\n        "\u9a8c\u8bc1\u7801",\n        */'),
+                        source + '/* outer /* inner */ "\u9a8c\u8bc1\u7801" */',
+                        source + '/* "\u9a8c\u8bc1\u7801"',
+                        source.replace('        "\u9a8c\u8bc1\u7801",',
+                                       '        "\u9a8c\u8bc1\u7801",\n        "\u9a8c\u8bc1\u7801",'),
+                        source.replace("\u9a8c\u8bc1\u7801", chr(0x6c49))):
+            with self.subTest(changed_label=changed != source):
+                self.assertEqual(self.fixture_scan(changed, path=path, raw=True).returncode, 1)
+
+    def test_observed_labels_are_markdown_data(self):
+        label = "\u5357\u5c71\u533a"
+        tick = chr(96)
+        observed = f"Native lookup for {tick}{label}{tick} returned no elements.\n"
+        self.assertEqual(self.fixture_scan(observed, path="VALIDATION.md", raw=True).returncode, 0)
+        for forbidden in (label, f"{tick}{label}{chr(0x6c49)}{tick}", f"<!-- {label} -->",
+                          f"<!-- {tick}{label}{tick} -->", f"<!-- {tick}{label}{tick}"):
+            with self.subTest(forbidden=forbidden):
+                self.assertEqual(self.fixture_scan(forbidden, path="VALIDATION.md", raw=True).returncode, 1)
+        self.assertEqual(self.fixture_scan(observed, path="README.md", raw=True).returncode, 1)
+
     def fixture_scan(self, value, *, path="tools/benchmarks/notes-typing.json", raw=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -9,8 +9,11 @@ The design specification is kept outside this repository.
 Source identifiers, messages, comments and documentation use English. Unicode
 and IME test data remain in their original scripts. Run
 `python3 tools/check_source_text.py` to check staged and working tracked text
-without displaying file contents. The Han-character check exempts only the named
-Notes fixtures' exact expected-text value paths; keys and metadata remain checked.
+without displaying file contents. The Han-character check permits declared
+external data: the named Notes fixtures' exact expected-text value paths, the
+OCR authentication markers and test label, and known observed labels quoted
+in the validation record. Comments, prose, new labels, fixture keys and metadata
+remain checked.
 Runtime app labels and accessibility text may use any language.
 
 The qualified route uses a local USB connection and a separately configured PIN
