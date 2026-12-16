@@ -87,7 +87,15 @@ In a separate private `source` directory, place single-link copies of only
 the three arm64 executables from `bin` (Cargo outputs can be hard links).
 Use account-owned, ACL-free files with mode 0500, 0700 or 0755. Choose a
 new, absent `package_root` under a different private mode-0700 parent.
-Avoid symlinks and group- or world-writable ancestors.
+Your account must own **both** the `source` directory and the parent of
+`package_root`. Both directories must have empty ACLs, even if an entry
+only denies access.
+
+Check each path back to the filesystem root with `ls -lde`, including any
+volume mount point. Ancestors must belong to your account or root. The
+packager refuses symlinks, special mode bits, group or other write access,
+and any ACL grant on an ancestor. Choose a location that already meets
+these conditions. A private subdirectory cannot fix an unsafe parent.
 
 `package_input` starts with the independently chosen leaf certificate SHA1
 (40 hex digits) and LF, followed by this JSON shape (16 KiB maximum).
