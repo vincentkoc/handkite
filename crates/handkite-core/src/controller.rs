@@ -17,8 +17,8 @@ mod targets;
 pub use focused_text::{PreparedText, TextReadback};
 pub use navigation::{LaunchReadback, NavigationObservation, NavigationResult};
 pub use targets::{
-    ElementAction, ElementTarget, PreparedTarget, TargetActionResult, TargetCompletion,
-    TargetEffect, TargetEffectReport, TargetObservation,
+    ElementAction, ElementTarget, PreparedTarget, TargetActionResult, TargetCaptureCheck,
+    TargetCompletion, TargetEffect, TargetEffectReport, TargetObservation,
 };
 
 #[derive(Clone)]
@@ -74,6 +74,7 @@ pub enum AdapterDiagnostic {
     InputResponseRejected,
     OwnershipAfterAck,
     TargetCapture,
+    TargetCaptureAt(TargetCaptureCheck),
     TargetHome,
     TargetCandidates,
     TargetMapping,
@@ -88,6 +89,7 @@ pub enum AdapterDiagnostic {
 }
 
 impl AdapterDiagnostic {
+    /// One representative per public error code. A check refines TargetCapture.
     pub const ALL: [Self; 30] = [
         Self::IdentityCheck,
         Self::CaptureImageDrift,
@@ -141,7 +143,7 @@ impl AdapterDiagnostic {
             Self::InputTimedOutAfterSend => "AdapterInputTimedOutAfterSend",
             Self::InputResponseRejected => "AdapterInputResponseRejected",
             Self::OwnershipAfterAck => "AdapterOwnershipAfterAck",
-            Self::TargetCapture => "AdapterTargetCapture",
+            Self::TargetCapture | Self::TargetCaptureAt(_) => "AdapterTargetCapture",
             Self::TargetHome => "AdapterTargetHome",
             Self::TargetCandidates => "AdapterTargetCandidates",
             Self::TargetMapping => "AdapterTargetMapping",

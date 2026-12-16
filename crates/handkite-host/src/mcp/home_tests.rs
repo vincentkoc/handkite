@@ -370,6 +370,132 @@ fn uncertain_home_tree_cannot_replace_confirmed_navigation_state() {
 }
 
 #[test]
+fn target_capture_refusal_travels_with_the_dispatch_that_produced_it() {
+    use crate::wire::{Request, dispatch};
+    use handkite_core::controller::Controller;
+    use handkite_core::protocol::{DeviceBinding, HardwareId, Revision};
+
+    // No owned runner or session. Admission fails before any USB operation.
+    let device = DeviceKey::new("phone").unwrap();
+    let usb_id = HardwareId::new("fixture").unwrap();
+    let adapter = crate::wda_adapter::WdaAdapter::new(usb_id.clone()).unwrap();
+    let controller = Controller::new(
+        DeviceBinding {
+            key: device.clone(),
+            usb_id,
+        },
+        adapter,
+        5_000,
+        5_000,
+    );
+    let mut session = Session::default();
+    let mut calls = 0;
+    for (arguments, direct) in [
+        (json!({"targets":true}), true),
+        (json!({"targets":true,"since_revision":3}), false),
+    ] {
+        let reply = process(
+            &tool_call("handkite_observe", arguments),
+            &device,
+            Capabilities::ObservationNavigationInteraction,
+            &mut session,
+            &mut |bytes| {
+                calls += 1;
+                let request = serde_json::from_slice(bytes).unwrap();
+                // Neither request has a usable service baseline. The client still
+                // knows which of them asked for a delta.
+                assert!(matches!(
+                    &request,
+                    Request::ObserveTargets {
+                        since_revision: None,
+                        ..
+                    }
+                ));
+                Ok(serde_json::to_vec(&dispatch(&controller, request)).unwrap())
+            },
+        )
+        .unwrap();
+        let result = &reply["result"];
+        assert_eq!(result["isError"], true);
+        assert_eq!(
+            result["structuredContent"],
+            json!({"code":"AdapterTargetCapture"})
+        );
+        if direct {
+            assert_eq!(
+                result["_meta"],
+                json!({"target_capture_check":"target_capture_key_before"})
+            );
+        } else {
+            assert!(result.get("_meta").is_none());
+        }
+        assert!(session.target_inventory.is_none());
+    }
+    assert_eq!(calls, 2);
+    let delta = dispatch(
+        &controller,
+        Request::ObserveTargets {
+            device,
+            since_revision: Some(Revision(3)),
+        },
+    );
+    assert_eq!(
+        serde_json::to_value(delta).unwrap(),
+        json!({"type":"error","code":"AdapterTargetCapture"})
+    );
+}
+
+#[test]
+fn target_capture_check_only_describes_a_direct_first_observation() {
+    let check = "target_capture_inventory";
+    let refusal =
+        json!({"type":"error", "code":"AdapterTargetCapture", "target_capture_check":check});
+    let (result, methods, _) = observe(true, vec![refusal.clone()]);
+    assert_eq!(methods, ["observe_targets"]);
+    assert_eq!(result["isError"], true);
+    assert_eq!(
+        result["structuredContent"],
+        json!({"code":"AdapterTargetCapture"})
+    );
+    assert_eq!(result["_meta"], json!({"target_capture_check":check}));
+    assert!(!result["content"].to_string().contains(check));
+
+    for (targets, replies) in [
+        (false, vec![refusal.clone()]),
+        (
+            false,
+            vec![
+                json!({"type":"error","code":"AdapterCaptureImageDrift"}),
+                refusal.clone(),
+            ],
+        ),
+        (
+            true,
+            vec![
+                json!({"type":"error","code":"AdapterTargetSettings","target_capture_check":check}),
+            ],
+        ),
+        (
+            true,
+            vec![
+                json!({"type":"error","code":"AdapterTargetCapture","target_capture_check":"target_capture_private"}),
+            ],
+        ),
+        (
+            true,
+            vec![json!({"type":"error","code":"AdapterTargetCapture"})],
+        ),
+    ] {
+        let count = replies.len();
+        let (result, methods, _) = observe(targets, replies);
+        assert_eq!(methods.len(), count);
+        assert_eq!(result["isError"], true);
+        assert!(result.get("_meta").is_none());
+        assert!(!result.to_string().contains("target_capture_"));
+    }
+}
+
+#[test]
 fn unrelated_capture_failure_does_not_take_home_fallback() {
     for code in [
         "AdapterTargetCapture",

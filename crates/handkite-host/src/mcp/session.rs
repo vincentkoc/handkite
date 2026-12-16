@@ -56,7 +56,7 @@ impl Session {
                     json!({"control": "acquired", "ttl_ms": CONTROL_TTL_MS, "renewal": "verified_action"}),
                 )
             }
-            Ok(Reply::Error { code }) => service_error(&code),
+            Ok(Reply::Error { code, .. }) => service_error(&code),
             _ => {
                 // The daemon may own a lease whose reply was lost. Never reacquire it automatically.
                 self.acquisition_unknown = true;
@@ -82,7 +82,7 @@ impl Session {
                 self.lease = None;
                 text_result(json!({"control": "released"}))
             }
-            Ok(Reply::Error { code }) => {
+            Ok(Reply::Error { code, .. }) => {
                 if code == "InvalidLease" {
                     self.lease = None;
                 }
@@ -277,7 +277,7 @@ impl Session {
                 }
                 result
             }
-            Ok(Reply::Error { code }) => {
+            Ok(Reply::Error { code, .. }) => {
                 if code == "InvalidLease" {
                     self.lease = None;
                 }
@@ -387,9 +387,7 @@ mod tests {
     }
 
     fn text_error_reply(code: &str) -> Value {
-        text_action_reply(Ok(
-            serde_json::to_vec(&Reply::Error { code: code.into() }).unwrap()
-        ))
+        text_action_reply(Ok(serde_json::to_vec(&Reply::error(code)).unwrap()))
     }
 
     #[test]

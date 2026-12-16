@@ -2,10 +2,13 @@
 use super::focused_text::{active, app_matches, id, rich_context, value};
 use super::*;
 use crate::wda_ui_admission::Attributes;
-use handkite_core::controller::{ElementAction, ElementTarget, PreparedTarget, PreparedText};
+use handkite_core::controller::{
+    ElementAction, ElementTarget, PreparedTarget, PreparedText, TargetCaptureCheck,
+};
 use handkite_core::protocol::{Observation, Revision};
 use quick_xml::events::Event;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::BTreeSet;
 #[path = "targets_budget.rs"]
 mod budget;
@@ -589,6 +592,34 @@ enum CaptureFailure {
     HomeScreen,
     Check(&'static str),
     Adapter,
+}
+
+// One observation owns this recorder. The capture and publication callbacks
+// borrow it together, and neither can leave evidence for the next request.
+#[derive(Default)]
+struct CaptureChecks {
+    failed: Cell<Option<&'static str>>,
+    ambiguous: Cell<bool>,
+}
+
+impl CaptureChecks {
+    fn outcome(&self, check: &'static str, ok: bool) {
+        crate::timing::outcome(check, ok);
+        if !ok && self.failed.replace(Some(check)).is_some() {
+            self.ambiguous.set(true);
+        }
+    }
+
+    fn diagnostic(&self, stage: AdapterDiagnostic, cold: bool) -> AdapterDiagnostic {
+        if cold
+            && stage == AdapterDiagnostic::TargetCapture
+            && !self.ambiguous.get()
+            && let Some(check) = self.failed.get().and_then(TargetCaptureCheck::from_name)
+        {
+            return AdapterDiagnostic::TargetCaptureAt(check);
+        }
+        stage
+    }
 }
 
 impl CaptureFailure {
@@ -1189,6 +1220,7 @@ pub(super) async fn capture_with_native<T>(
     (native.unwrap_or(LockState::Uncertain), capture)
 }
 
+#[cfg(test)]
 async fn projected_targets(
     wda: &impl WdaRequest,
     key: &cache::Key,
@@ -1540,20 +1572,23 @@ impl WdaAdapter {
         &mut self,
     ) -> Result<(RawObservation, Vec<ElementTarget>), AdapterError> {
         let deadline = Instant::now() + OCR_RECOVERY_PUBLICATION_BUDGET;
+        let checks = CaptureChecks::default();
+        let mut cold = self.target_snapshot.is_none();
         let result = recover_ocr_capture(
             |fresh| {
                 if fresh {
+                    cold = false;
                     self.target_snapshot = None;
                     crate::timing::outcome("target_capture_ocr_retry", true);
                 }
-                let result = self.capture_targets_once();
+                let result = self.capture_targets_once(|check, ok| checks.outcome(check, ok));
                 let retryable = self.error_diagnostic == Some(AdapterDiagnostic::TargetOcr)
                     && self.ocr_cache.last_failure() == Some(ocr::Failure::TimedOut)
                     && !self.text_response_poisoned;
                 (result, retryable)
             },
             || Instant::now() >= deadline,
-            crate::timing::outcome,
+            |check, ok| checks.outcome(check, ok),
         );
         if result.is_err() {
             self.targets = None;
@@ -1561,8 +1596,10 @@ impl WdaAdapter {
             if self.error_diagnostic == Some(AdapterDiagnostic::TargetBudget) {
                 self.clear_budget_targets();
             }
-            self.error_diagnostic
-                .get_or_insert(AdapterDiagnostic::TargetCapture);
+            let stage = self
+                .error_diagnostic
+                .unwrap_or(AdapterDiagnostic::TargetCapture);
+            self.error_diagnostic = Some(checks.diagnostic(stage, cold));
         }
         result
     }
@@ -1589,6 +1626,7 @@ impl WdaAdapter {
 
     fn capture_targets_once(
         &mut self,
+        mut outcome: impl FnMut(&'static str, bool),
     ) -> Result<(RawObservation, Vec<ElementTarget>), AdapterError> {
         self.error_diagnostic = None;
         self.ocr_cache.begin_attempt();
@@ -1596,7 +1634,7 @@ impl WdaAdapter {
         self.targets = None;
         self.target_input = None;
         self.target_readback = None;
-        let key = self.capture_owner_key(None, crate::timing::outcome)?;
+        let key = self.capture_owner_key(None, &mut outcome)?;
         let device = key.device.clone();
         let native_started = Instant::now();
         let runner = self.owned_runner.as_ref().ok_or(AdapterError)?;
@@ -1615,7 +1653,7 @@ impl WdaAdapter {
                 .expect("adapter runtime")
                 .block_on(capture_with_native(
                     move || native_lock::query(&device).state,
-                    projected_targets(
+                    projected_targets_with_diagnostics(
                         &wda,
                         &key,
                         previous.as_ref(),
@@ -1623,6 +1661,7 @@ impl WdaAdapter {
                             vision::augment(ocr_cache, identity, xml, before, after, scale, entries)
                         },
                         &mut stage,
+                        &mut outcome,
                     ),
                 ));
         self.cache
@@ -1643,7 +1682,7 @@ impl WdaAdapter {
             self.error_diagnostic = Some(stage);
             error
         })?;
-        self.capture_owner_key(Some(&key), crate::timing::outcome)?;
+        self.capture_owner_key(Some(&key), outcome)?;
         let until = snapshot.evidence.until();
         self.target_snapshot = Some(snapshot);
         let public = entries.iter().map(|entry| entry.public.clone()).collect();
@@ -2628,6 +2667,36 @@ mod tests {
     }
 
     #[test]
+    fn first_target_capture_attaches_only_one_unambiguous_cold_failure() {
+        let checks = CaptureChecks::default();
+        let stage = AdapterDiagnostic::TargetCapture;
+        let name = "target_capture_source";
+        checks.outcome(name, true);
+        assert_eq!(checks.diagnostic(stage, true), stage);
+        checks.outcome(name, false);
+        assert_eq!(checks.diagnostic(stage, false), stage);
+        for priority in [
+            AdapterDiagnostic::TargetSettings,
+            AdapterDiagnostic::TargetBudget,
+            AdapterDiagnostic::TargetOcr,
+            AdapterDiagnostic::NativeBefore,
+            AdapterDiagnostic::TargetHome,
+        ] {
+            assert_eq!(checks.diagnostic(priority, true), priority);
+        }
+        assert_eq!(
+            checks.diagnostic(stage, true),
+            AdapterDiagnostic::TargetCaptureAt(TargetCaptureCheck::from_name(name).unwrap())
+        );
+        checks.outcome(name, false);
+        assert_eq!(checks.diagnostic(stage, true), stage);
+        let next = CaptureChecks::default();
+        assert_eq!(next.diagnostic(stage, true), stage);
+        next.outcome("target_capture_unrecognized", false);
+        assert_eq!(next.diagnostic(stage, true), stage);
+    }
+
+    #[test]
     fn first_target_capture_distinguishes_owner_loss_from_unavailable_keys() {
         let mut adapter = WdaAdapter::new(HardwareId::new("fixture").unwrap()).unwrap();
         let runner = adapter.runtime.as_ref().unwrap().spawn(async {});
@@ -2688,13 +2757,17 @@ mod tests {
             }
             let mut stage = AdapterDiagnostic::TargetCapture;
             let mut outcomes = Vec::new();
+            let checks = CaptureChecks::default();
             let result = projected_targets_with_diagnostics(
                 &fake,
                 &key,
                 None,
                 fixture_projection,
                 &mut stage,
-                |check, ok| outcomes.push((check, ok)),
+                |check, ok| {
+                    checks.outcome(check, ok);
+                    outcomes.push((check, ok));
+                },
             )
             .await;
             if fake.restoration_fails {
@@ -2703,9 +2776,19 @@ mod tests {
                     "unproven restoration must remain an outer error"
                 );
                 assert_ne!(*fake.settings.borrow(), FullCapture::original_settings());
+                assert_eq!(
+                    checks.diagnostic(AdapterDiagnostic::TargetSettings, true),
+                    AdapterDiagnostic::TargetSettings
+                );
             } else {
                 assert!(result.unwrap().is_err());
                 assert_eq!(stage.code(), "AdapterTargetCapture");
+                assert_eq!(
+                    checks.diagnostic(stage, true),
+                    AdapterDiagnostic::TargetCaptureAt(
+                        TargetCaptureCheck::from_name(reason).unwrap()
+                    )
+                );
                 assert_eq!(*fake.settings.borrow(), FullCapture::original_settings());
             }
             assert_eq!(outcomes, [(reason, false)]);

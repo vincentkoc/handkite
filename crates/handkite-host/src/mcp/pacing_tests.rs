@@ -41,7 +41,7 @@ fn requests_replying(pacer: Pacer, calls: &[Value], code: &str) -> (Vec<Value>, 
             let reply = match request["method"].as_str() {
                 Some("acquire") => Reply::Acquired { lease: lease() },
                 Some("release") => Reply::Released,
-                _ => Reply::Error { code: code.into() },
+                _ => Reply::error(code),
             };
             sent.push(request);
             Ok(serde_json::to_vec(&reply).unwrap())
@@ -183,10 +183,7 @@ fn tap_jitter_stays_inside_the_observed_frame() {
             presentation::Options::default(),
             &mut |request| {
                 sent = Some(serde_json::from_slice::<Value>(request).unwrap());
-                Ok(serde_json::to_vec(&Reply::Error {
-                    code: "StaleRevision".into(),
-                })
-                .unwrap())
+                Ok(serde_json::to_vec(&Reply::error("StaleRevision")).unwrap())
             },
         );
         let sent = sent.unwrap();

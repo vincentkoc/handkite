@@ -1,5 +1,8 @@
 use base64::Engine;
-use handkite_core::controller::{Controller, ControllerError, DeviceAdapter, LeaseId, ViewChange};
+use handkite_core::controller::{
+    AdapterDiagnostic, Controller, ControllerError, DeviceAdapter, LeaseId, TargetCaptureCheck,
+    ViewChange,
+};
 use handkite_core::protocol::{
     ActionRequest, CaptureMode, DeviceKey, DeviceState, ImageFormat, ImageObservation, LockState,
     Observation, ObservationWindow, ObservedEffect, Revision, TransportReceipt,
@@ -138,10 +141,33 @@ pub enum Reply {
     },
     Error {
         code: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "capture_check"
+        )]
+        target_capture_check: Option<TargetCaptureCheck>,
     },
     ViewChanged {
         changed: ViewChange,
     },
+}
+
+impl Reply {
+    pub(crate) fn error(code: impl Into<String>) -> Self {
+        Self::Error {
+            code: code.into(),
+            target_capture_check: None,
+        }
+    }
+}
+
+fn capture_check<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<TargetCaptureCheck>, D::Error> {
+    // A newer or malformed detail cannot replace the stable service code.
+    let value = serde_json::Value::deserialize(input)?;
+    Ok(value.as_str().and_then(TargetCaptureCheck::from_name))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -243,6 +269,13 @@ fn valid_owner(owner: &str) -> bool {
 
 pub fn dispatch<A: DeviceAdapter>(controller: &Controller<A>, request: Request) -> Reply {
     let _timing = crate::timing::Span::new("controller_dispatch");
+    let first_targets = matches!(
+        &request,
+        Request::ObserveTargets {
+            since_revision: None,
+            ..
+        }
+    );
     let result = match request {
         Request::ObserveAlert { device } => {
             controller
@@ -386,13 +419,9 @@ pub fn dispatch<A: DeviceAdapter>(controller: &Controller<A>, request: Request) 
                 native_lock: result.native_lock,
                 effect: result.effect,
             }),
-        _ => {
-            return Reply::Error {
-                code: "InvalidOwner".into(),
-            };
-        }
+        _ => return Reply::error("InvalidOwner"),
     };
-    let mut reply = result.unwrap_or_else(error_reply);
+    let mut reply = result.unwrap_or_else(|error| error_reply(error, first_targets));
     let updates = controller.target_effect_updates();
     match &mut reply {
         Reply::ElementActed { effect_updates, .. } | Reply::Acted { effect_updates, .. } => {
@@ -410,15 +439,17 @@ pub fn dispatch<A: DeviceAdapter>(controller: &Controller<A>, request: Request) 
     reply
 }
 
-fn error_reply(error: ControllerError) -> Reply {
+fn error_reply(error: ControllerError, first_targets: bool) -> Reply {
     match error {
         ControllerError::ViewChanged(changed) => Reply::ViewChanged { changed },
         ControllerError::AdapterAt(diagnostic) => Reply::Error {
             code: diagnostic.code().into(),
+            target_capture_check: match diagnostic {
+                AdapterDiagnostic::TargetCaptureAt(check) if first_targets => Some(check),
+                _ => None,
+            },
         },
-        _ => Reply::Error {
-            code: format!("{error:?}"),
-        },
+        _ => Reply::error(format!("{error:?}")),
     }
 }
 
@@ -435,12 +466,45 @@ mod tests {
     #[test]
     fn adapter_diagnostics_use_flat_fixed_wire_codes() {
         for diagnostic in handkite_core::controller::AdapterDiagnostic::ALL {
-            let reply = error_reply(ControllerError::AdapterAt(diagnostic));
+            let reply = error_reply(ControllerError::AdapterAt(diagnostic), true);
             assert_eq!(
                 serde_json::to_value(reply).unwrap(),
                 serde_json::json!({"type":"error", "code":diagnostic.code()})
             );
         }
+    }
+
+    #[test]
+    fn target_capture_check_is_optional_and_preserves_the_public_code() {
+        let name = "target_capture_inventory";
+        let check = TargetCaptureCheck::from_name(name).unwrap();
+        let plain = serde_json::json!({"type":"error","code":"AdapterTargetCapture"});
+        for direct in [false, true] {
+            let reply = error_reply(
+                ControllerError::AdapterAt(AdapterDiagnostic::TargetCaptureAt(check)),
+                direct,
+            );
+            let mut expected = plain.clone();
+            if direct {
+                expected["target_capture_check"] = serde_json::json!(name);
+            }
+            assert_eq!(serde_json::to_value(reply).unwrap(), expected);
+            let parsed: Reply = serde_json::from_value(expected.clone()).unwrap();
+            assert_eq!(serde_json::to_value(parsed).unwrap(), expected);
+        }
+        for bad in [
+            serde_json::json!("target_capture_private"),
+            serde_json::json!({"secret": 1}),
+            serde_json::json!(false),
+        ] {
+            let mut unexpected = plain.clone();
+            unexpected["target_capture_check"] = bad;
+            let parsed: Reply = serde_json::from_value(unexpected).unwrap();
+            assert_eq!(serde_json::to_value(parsed).unwrap(), plain);
+        }
+        // Two fields make the whole envelope ambiguous, even if either is valid.
+        let duplicate = br#"{"type":"error","code":"AdapterTargetCapture","target_capture_check":"target_capture_scale","target_capture_check":"target_capture_source"}"#;
+        assert!(serde_json::from_slice::<Reply>(duplicate).is_err());
     }
 
     #[test]

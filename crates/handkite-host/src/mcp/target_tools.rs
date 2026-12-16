@@ -210,7 +210,7 @@ impl Session {
                 }
                 result
             }
-            Ok(Reply::Error { code }) => {
+            Ok(Reply::Error { code, .. }) => {
                 if code == "InvalidLease" {
                     self.lease = None;
                 }
@@ -278,10 +278,7 @@ mod tests {
     }
 
     fn error_reply(text: bool, code: &str) -> Value {
-        action_reply(
-            text,
-            Ok(serde_json::to_vec(&Reply::Error { code: code.into() }).unwrap()),
-        )
+        action_reply(text, Ok(serde_json::to_vec(&Reply::error(code)).unwrap()))
     }
 
     fn payload(result: &Value) -> Value {
@@ -494,10 +491,7 @@ mod tests {
         let mut exchange = |bytes: &[u8]| {
             let request: Value = serde_json::from_slice(bytes).unwrap();
             calls.push(request["method"].as_str().unwrap().to_owned());
-            Ok(serde_json::to_vec(&Reply::Error {
-                code: "InvalidLease".into(),
-            })
-            .unwrap())
+            Ok(serde_json::to_vec(&Reply::error("InvalidLease")).unwrap())
         };
         let result = session.act_element(
             false,

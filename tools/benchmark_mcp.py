@@ -333,6 +333,15 @@ class Peer:
             if (name == "handkite_observe" and result.get("isError") is True
                     and detail == {"code": "AdapterTargetCapture"}):
                 call["error_code"] = "AdapterTargetCapture"
+                # Only the ID-matched reply can bind a check to this call.
+                # Service timing rows have their own independent numbering.
+                meta = result.get("_meta")
+                if (isinstance(arguments, dict) and arguments.get("targets") is True
+                        and "since_revision" not in arguments and isinstance(meta, dict)
+                        and set(meta) == {"target_capture_check"}
+                        and isinstance(meta["target_capture_check"], str)
+                        and meta["target_capture_check"] in TARGET_CAPTURE_CHECKS):
+                    call["target_capture_check"] = meta["target_capture_check"]
             elif detail.get("code") in ERROR_CODES:
                 call["error_code"] = detail["code"]
             changed = detail.get("changed")

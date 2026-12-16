@@ -371,10 +371,29 @@ fn empty_arguments() -> Value {
 
 fn tool_result<F>(
     tool: Tool,
+    options: presentation::Options,
+    device: &DeviceKey,
+    session: &mut Session,
+    exchange: &mut F,
+) -> Value
+where
+    F: FnMut(&[u8]) -> io::Result<Vec<u8>>,
+{
+    // Keep the caller's intent before any fallback or omitted delta baseline.
+    let first_targets = tool == Tool::Observe
+        && options.targets
+        && options.since_revision.is_none()
+        && !session.home_observe_hint;
+    observation_result(tool, options, device, session, exchange, first_targets)
+}
+
+fn observation_result<F>(
+    tool: Tool,
     mut options: presentation::Options,
     device: &DeviceKey,
     session: &mut Session,
     exchange: &mut F,
+    first_targets: bool,
 ) -> Value
 where
     F: FnMut(&[u8]) -> io::Result<Vec<u8>>,
@@ -452,7 +471,7 @@ where
             observation
         }
         Ok(Reply::Observed { observation }) if method == "observe" => observation,
-        Ok(Reply::Error { code })
+        Ok(Reply::Error { code, .. })
             if matches!(method, "observe" | "observe_outline") && code == "AdapterCaptureHome" =>
         {
             return navigation_fallback(
@@ -463,7 +482,7 @@ where
                 options.image,
             );
         }
-        Ok(Reply::Error { code })
+        Ok(Reply::Error { code, .. })
             if matches!(method, "observe" | "observe_outline" | "observe_targets")
                 && code == "AdapterCaptureImageDrift" =>
         {
@@ -473,8 +492,14 @@ where
             if method == "observe" && options.tree_format == presentation::TreeFormat::Elements {
                 let mut target_options = options;
                 target_options.targets = true;
-                let result = tool_result(Tool::Observe, target_options, device, session, exchange);
-                return result;
+                return observation_result(
+                    Tool::Observe,
+                    target_options,
+                    device,
+                    session,
+                    exchange,
+                    false,
+                );
             }
             return navigation_fallback(
                 device,
@@ -485,7 +510,9 @@ where
             );
         }
 
-        Ok(Reply::Error { code }) if method == "observe_targets" && code == "AdapterTargetHome" => {
+        Ok(Reply::Error { code, .. })
+            if method == "observe_targets" && code == "AdapterTargetHome" =>
+        {
             return navigation_fallback(
                 device,
                 session,
@@ -494,8 +521,11 @@ where
                 options.image,
             );
         }
-        Ok(Reply::Error { code }) => {
-            return response::with_service_code(
+        Ok(Reply::Error {
+            code,
+            target_capture_check,
+        }) => {
+            let mut error = response::with_service_code(
                 tool_error(if method == "observe_targets" {
                     "native targets unavailable; request image-only observation (capture=image_only, tree_format=omit)"
                 } else {
@@ -503,6 +533,14 @@ where
                 }),
                 &code,
             );
+            if first_targets
+                && method == "observe_targets"
+                && code == "AdapterTargetCapture"
+                && let Some(check) = target_capture_check
+            {
+                error["_meta"] = json!({"target_capture_check": check});
+            }
+            return error;
         }
         _ => {
             return tool_error(if method == "observe_targets" {
@@ -643,7 +681,7 @@ where
         Ok(Reply::ObservedNavigation { .. }) => {
             response::with_service_code(tool_error("device identity mismatch"), "DeviceMismatch")
         }
-        Ok(Reply::Error { code }) => {
+        Ok(Reply::Error { code, .. }) => {
             response::with_service_code(tool_error("device observation unavailable"), &code)
         }
         _ => tool_error("device observation unavailable"),
@@ -691,7 +729,7 @@ where
             tool_error("device identity mismatch"),
             "DeviceMismatch",
         )),
-        Ok(Reply::Error { code }) => Some(response::with_service_code(
+        Ok(Reply::Error { code, .. }) => Some(response::with_service_code(
             tool_error("device observation unavailable"),
             &code,
         )),

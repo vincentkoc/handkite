@@ -73,7 +73,7 @@ pub(super) fn call<F: FnMut(&[u8]) -> io::Result<Vec<u8>>>(
                     json!({"revision":status.revision,"window":status.window,"state":status.state,"revision_scope":"alert","allowed_actions":["tap_alert"],"alert":alert,"requester_identity":"unproven"}),
                 )
             }
-            Ok(Reply::Error { code }) => {
+            Ok(Reply::Error { code, .. }) => {
                 response::with_service_code(tool_error("alert unavailable"), &code)
             }
             _ => tool_error("alert observation unavailable"),
@@ -104,7 +104,7 @@ pub(super) fn call<F: FnMut(&[u8]) -> io::Result<Vec<u8>>>(
             }
             r
         }
-        Ok(Reply::Error { code }) => {
+        Ok(Reply::Error { code, .. }) => {
             if code == "InvalidLease" {
                 session.lease = None
             }

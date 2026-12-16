@@ -33,6 +33,20 @@ These checks cover the host tools and their test data. The Rust binaries
 still need a frozen build and native tests. Only a separate device run can
 establish startup, gesture effects, recovery and latency for those binaries.
 
+### Diagnosing a first target observation
+
+If an explicit `handkite_observe` call with `targets=true` and no
+`since_revision` returns `AdapterTargetCapture`, inspect
+`result._meta.target_capture_check` on that reply. For example,
+`target_capture_inventory` means the inventory read failed validation.
+The label contains no element or action data. The error still stops the
+trial. The caller receives no target or input authority.
+
+The service omits the label on ambiguous failures, cached captures and OCR
+retries. A client timeout can also leave the cause unknown. The benchmark
+keeps the reply's fixed label on the matching call. Separate service timing
+records have no shared request ID, so do not pair them by position.
+
 ## Method
 
 - **Setup.** One dedicated test iPhone connected over USB to the Mac that runs

@@ -225,13 +225,9 @@ fn handle_checked<A: DeviceAdapter>(
         Ok(bytes) => match serde_json::from_slice::<Request>(&bytes) {
             Ok(request) if !should_stop() => dispatch(controller, request),
             Ok(_) => return Ok(()),
-            Err(_) => Reply::Error {
-                code: "InvalidRequest".into(),
-            },
+            Err(_) => Reply::error("InvalidRequest"),
         },
-        Err(_) => Reply::Error {
-            code: "InvalidRequest".into(),
-        },
+        Err(_) => Reply::error("InvalidRequest"),
     };
     let bytes = {
         let _timing = crate::timing::Span::new("service_serialization");

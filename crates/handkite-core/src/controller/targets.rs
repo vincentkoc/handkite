@@ -1,6 +1,47 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
+/// A fixed check name only. Never retain text from a device or a transport.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct TargetCaptureCheck(&'static str);
+
+impl TargetCaptureCheck {
+    pub fn from_name(name: &str) -> Option<Self> {
+        const CHECKS: &[&str] = &[
+            "target_capture_owner_before",
+            "target_capture_key_before",
+            "target_capture_work_started",
+            "target_capture_work_completed",
+            "target_capture_display_before",
+            "target_capture_foreground",
+            "target_capture_app_lock_before",
+            "target_capture_image_before",
+            "target_capture_source",
+            "target_capture_inventory",
+            "target_capture_scale",
+            "target_capture_window",
+            "target_capture_image_after",
+            "target_capture_viewport",
+            "target_capture_decode_before",
+            "target_capture_mapping_before",
+            "target_capture_decode_after",
+            "target_capture_mapping_after",
+            "target_capture_app_lock_after",
+            "target_capture_display_after",
+            "target_capture_xml_cost",
+            "target_capture_owner_after",
+            "target_capture_key_after",
+            "target_capture_publication_deadline",
+        ];
+        CHECKS
+            .iter()
+            .copied()
+            .find(|check| *check == name)
+            .map(Self)
+    }
+}
+
 /// An opaque, one-use target with explicit XML or OCR provenance.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

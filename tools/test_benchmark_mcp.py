@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from benchmark_mcp import (BenchError, Campaign, CASES, Peer, compare, elements,
                            operation_stages, parse_screen, quantiles, summarize, merge_reports, reference_report, extract_report,
                            trace_rows, correlate_prefix, attach_stages, validate_plan, validate_measured_stages,
-                           validate_client_stages, CAPTURE_NAMES, matches)
+                           validate_client_stages, CAPTURE_NAMES, TARGET_CAPTURE_CHECKS, matches)
 
 
 def screen_result(tree="<XCUIElementTypeApplication/>"):
@@ -244,6 +244,39 @@ class BenchmarkTests(unittest.TestCase):
         with self.assertRaises(BenchError):
             attach_stages(campaign, service, 9)
         self.assertFalse(sample["trace_valid"])
+
+    def test_target_check_is_bound_to_the_explicit_first_call_only(self):
+        def recorded(result, args, name="handkite_observe"):
+            call = {"operation": 4}
+            peer = SimpleNamespace(calls=[call], request=lambda *_: (result, call))
+            Peer.tool(peer, name, args)
+            self.assertNotIn("private", json.dumps(call))
+            return call
+
+        args = {"targets": True}
+        refusal = {"isError": True, "structuredContent": {"code": "AdapterTargetCapture"}}
+        for name in TARGET_CAPTURE_CHECKS:
+            result = dict(refusal, _meta={"target_capture_check": name})
+            self.assertEqual(recorded(result, args), {
+                "operation": 4, "tool": "handkite_observe",
+                "error_code": "AdapterTargetCapture", "target_capture_check": name})
+        meta = {"target_capture_check": "target_capture_source"}
+        result = dict(refusal, _meta=meta)
+        for arguments in ({}, {"targets": False}, {"targets": 1},
+                          dict(args, since_revision=0), dict(args, since_revision=None)):
+            self.assertNotIn("target_capture_check", recorded(result, arguments))
+        self.assertNotIn("target_capture_check", recorded(result, args, "handkite_tap"))
+        for bad in (refusal, dict(result, isError=False), dict(result, isError=1),
+                    dict(result, structuredContent={"code": "AdapterTargetSettings"}),
+                    dict(result, structuredContent=dict(refusal["structuredContent"], extra=True))):
+            self.assertNotIn("target_capture_check", recorded(bad, args))
+        for value in (None, [], {}, "private", dict(meta, other="private"),
+                      {"target_capture_check": ["private"]}, {"target_capture_check": False},
+                      {"target_capture_check": "target_capture_ocr_retry"},
+                      {"target_capture_check": "target_capture_private"}):
+            call = recorded(dict(refusal, _meta=value), args)
+            self.assertEqual(call["error_code"], "AdapterTargetCapture")
+            self.assertNotIn("target_capture_check", call)
 
     def test_refused_target_observation_reports_one_fixed_service_check(self):
         def span(name):
