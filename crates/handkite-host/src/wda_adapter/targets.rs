@@ -1265,7 +1265,9 @@ async fn projected_targets_with_diagnostics(
             .map_err(|failure| failure.report(stage, &mut outcome))?;
             let snapshot = Snapshot {
                 key: key.clone(),
-                cost: super::outline::xml_cost(&xml)?,
+                // The preflight inspected a different source response.
+                cost: super::outline::xml_cost(&xml)
+                    .inspect_err(|_| outcome("target_capture_xml_cost", false))?,
                 xml: xml.clone(),
                 items: items.clone(),
                 app: app.clone(),
@@ -1565,6 +1567,26 @@ impl WdaAdapter {
         result
     }
 
+    fn capture_owner_key(
+        &self,
+        expected: Option<&cache::Key>,
+        mut outcome: impl FnMut(&'static str, bool),
+    ) -> Result<cache::Key, AdapterError> {
+        let (ownership, key) = if expected.is_some() {
+            ("target_capture_owner_after", "target_capture_key_after")
+        } else {
+            ("target_capture_owner_before", "target_capture_key_before")
+        };
+        self.validate_owned()
+            .inspect_err(|_| outcome(ownership, false))?;
+        self.cache_key()
+            .filter(|current| expected.is_none_or(|previous| previous == current))
+            .ok_or_else(|| {
+                outcome(key, false);
+                AdapterError
+            })
+    }
+
     fn capture_targets_once(
         &mut self,
     ) -> Result<(RawObservation, Vec<ElementTarget>), AdapterError> {
@@ -1574,8 +1596,7 @@ impl WdaAdapter {
         self.targets = None;
         self.target_input = None;
         self.target_readback = None;
-        self.validate_owned()?;
-        let key = self.cache_key().ok_or(AdapterError)?;
+        let key = self.capture_owner_key(None, crate::timing::outcome)?;
         let device = key.device.clone();
         let native_started = Instant::now();
         let runner = self.owned_runner.as_ref().ok_or(AdapterError)?;
@@ -1622,10 +1643,7 @@ impl WdaAdapter {
             self.error_diagnostic = Some(stage);
             error
         })?;
-        self.validate_owned()?;
-        if self.cache_key().as_ref() != Some(&key) {
-            return Err(AdapterError);
-        }
+        self.capture_owner_key(Some(&key), crate::timing::outcome)?;
         let until = snapshot.evidence.until();
         self.target_snapshot = Some(snapshot);
         let public = entries.iter().map(|entry| entry.public.clone()).collect();
@@ -2191,6 +2209,7 @@ mod tests {
     struct FullCapture {
         app: &'static str,
         xml: String,
+        preflight_xml: Option<String>,
         items: Value,
         image: ScreenImage,
         settings: RefCell<Value>,
@@ -2239,6 +2258,7 @@ mod tests {
             Self {
                 app: "example.app",
                 xml: XML.into(),
+                preflight_xml: None,
                 items: json!([item()]),
                 image: ScreenImage {
                     format: ImageFormat::Png,
@@ -2382,9 +2402,10 @@ mod tests {
                 // paired source participates in the inventory overlap fixture.
                 if self.settings.borrow()["shouldUseCompactResponses"] == true {
                     self.preflight_reads.set(self.preflight_reads.get() + 1);
+                    let xml = self.preflight_xml.as_deref().unwrap_or(&self.xml);
                     return Ok(HttpResponse {
                         status: 200,
-                        body: serde_json::to_vec(&json!({"value":self.xml})).unwrap(),
+                        body: serde_json::to_vec(&json!({"value":xml})).unwrap(),
                     });
                 }
                 self.source_reads.set(self.source_reads.get() + 1);
@@ -2606,6 +2627,28 @@ mod tests {
         runner.await.unwrap();
     }
 
+    #[test]
+    fn first_target_capture_distinguishes_owner_loss_from_unavailable_keys() {
+        let mut adapter = WdaAdapter::new(HardwareId::new("fixture").unwrap()).unwrap();
+        let runner = adapter.runtime.as_ref().unwrap().spawn(async {});
+        let key = fixture_key(runner.id());
+        for (poisoned, expected, reason) in [
+            (false, None, "target_capture_key_before"),
+            (false, Some(&key), "target_capture_key_after"),
+            (true, None, "target_capture_owner_before"),
+            (true, Some(&key), "target_capture_owner_after"),
+        ] {
+            adapter.text_response_poisoned = poisoned;
+            let mut outcomes = Vec::new();
+            let result =
+                adapter.capture_owner_key(expected, |check, ok| outcomes.push((check, ok)));
+            assert!(result.is_err());
+            assert_eq!(outcomes, [(reason, false)]);
+            assert_eq!(adapter.text_response_poisoned, poisoned);
+        }
+        adapter.runtime.as_ref().unwrap().block_on(runner).unwrap();
+    }
+
     #[tokio::test]
     async fn first_target_capture_distinguishes_refusals_without_changing_public_errors() {
         let runner = tokio::spawn(async {});
@@ -2619,6 +2662,7 @@ mod tests {
             (5, "target_capture_display_after"),
             (6, "target_capture_work_started"),
             (7, "target_capture_inventory"),
+            (8, "target_capture_xml_cost"),
         ] {
             let mut fake = FullCapture::new();
             match case {
@@ -2633,6 +2677,10 @@ mod tests {
                 4 => fake.window_size[0] += 1.,
                 5 => fake.display_change_after_images = Some(2),
                 6 => fake.xml = "<AppiumAUT>".into(),
+                8 => {
+                    fake.preflight_xml = Some(XML.into());
+                    fake.xml = XML.replace("</AppiumAUT>", "<Unexpected/></AppiumAUT>");
+                }
                 _ => {
                     fake.items = json!({"error":"fixture error"});
                     fake.restoration_fails = true;
