@@ -485,6 +485,28 @@ async fn plan_start_diagnostic_tracks_callbacks_without_signalling_readiness() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn plan_start_diagnostic_requires_a_closed_progress_channel() {
+    let (phase, receiver) = watch::channel(PlanState::starting());
+    let mut listener = PlanListener {
+        phase,
+        initial_deadline: deadline(),
+    };
+    listener.test_bundle_ready().await.unwrap();
+    let mut diagnostic = Vec::new();
+    assert_eq!(
+        wait_startup_deadline(receiver.clone(), listener.initial_deadline, &mut diagnostic).await,
+        RunnerError::PlanStartUnproven
+    );
+    assert!(!diagnostic.is_empty());
+    let mut output = Vec::new();
+    report_startup_failure(&receiver, &diagnostic, &mut output);
+    assert!(output.is_empty());
+    drop(listener);
+    report_startup_failure(&receiver, &diagnostic, &mut output);
+    assert_eq!(output, diagnostic);
+}
+
+#[tokio::test(start_paused = true)]
 async fn plan_start_diagnostic_ignores_progress_at_or_after_expiry() {
     for late in [Duration::ZERO, Duration::from_millis(1)] {
         let (phase, receiver) = watch::channel(PlanState::starting());

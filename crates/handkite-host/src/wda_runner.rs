@@ -417,19 +417,16 @@ impl OwnedWdaRunner {
             profile: None,
             ready_deadline: deadline,
         };
-        // Snapshot the reason at expiry. Emit the terminal record after the
-        // listener's shutdown so an admitted progress line can't overtake it.
+        // Snapshot the reason at expiry and keep a witness to listener closure.
         let mut diagnostic = Vec::new();
         match runner
-            .wait_ready(receiver, probe, deadline, &mut diagnostic)
+            .wait_ready(receiver.clone(), probe, deadline, &mut diagnostic)
             .await
         {
             Ok(deadline) => runner.ready_deadline = deadline,
             Err(error) => {
                 let _ = runner.abort_and_join().await;
-                if !diagnostic.is_empty() {
-                    let _ = std::io::Write::write_all(&mut std::io::stderr(), &diagnostic);
-                }
+                report_startup_failure(&receiver, &diagnostic, std::io::stderr());
                 return Err(error);
             }
         }
@@ -737,6 +734,18 @@ async fn wait_startup_deadline(
                 }
             }
         }
+    }
+}
+
+fn report_startup_failure(
+    phase: &watch::Receiver<PlanState>,
+    diagnostic: &[u8],
+    mut output: impl std::io::Write,
+) {
+    // A timed-out join can leave an admitted callback about to print progress.
+    // Only the listener holds a sender. Never wait longer for diagnostic output.
+    if phase.is_closed() && !diagnostic.is_empty() {
+        let _ = output.write_all(diagnostic);
     }
 }
 
