@@ -27,19 +27,29 @@ Run `python3 tools/check_source_text.py` for the English source/prose check.
 Unicode and IME fixtures remain in their original scripts; the Notes benchmark
 exception covers expected text values only, not keys or metadata.
 
+Set `build_dir` to a fresh absolute, account-owned mode-0700 directory.
+Build the three payloads and eight local operators together. Stop on any error.
+
 ```sh
-cargo fetch --locked --target aarch64-apple-darwin
-export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
-export MACOSX_DEPLOYMENT_TARGET=11.0
-cargo build --frozen --release --target aarch64-apple-darwin \
-  --target-dir "$build_dir" --package handkite-host \
-  --bin handkited --bin handkitectl --bin handkite-mcp
-shasum -a 256 "$build_dir"/aarch64-apple-darwin/release/handkite{d,ctl,-mcp}
+(
+  set -eu
+  : "${build_dir:?set the private target directory}"
+  cargo fetch --locked --target aarch64-apple-darwin
+  SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+  export SDKROOT MACOSX_DEPLOYMENT_TARGET=11.0
+  cargo build --frozen --release --target aarch64-apple-darwin \
+    --target-dir "$build_dir" --package handkite-host \
+    --bin handkited --bin handkitectl --bin handkite-mcp \
+    --bin handkite-release-package --bin handkite-release-verify \
+    --bin handkite-release-publish --bin handkite-device-agreement \
+    --bin handkite-select-initial --bin handkite-select-update \
+    --bin handkite-service-stage --bin handkite-service-register
+)
 ```
 
-Use an account-owned, mode-0700 build directory rather than a shared temporary
-root. Record the source commit, toolchain and SDK versions and the binary hashes
-together; they are the inputs to packaging.
+Below, `bin` means `$build_dir/aarch64-apple-darwin/release`. Use absolute
+paths. Each commented POSIX shell line is a separate template. Review and enable
+only the intended operation, then check its result before proceeding.
 
 ## Sign your own runner
 
@@ -63,23 +73,64 @@ runner. Missing, unreadable or incomplete inventory fails with
 does not continue after either error. An owner authorization prompt is a
 separate startup gate and does not authorize a PIN retry or a Settings change.
 
+## Private installer inputs
+
+Keep each input in a separate, nonempty regular file owned by the effective
+user, mode 0600, one link, empty ACL, under a private directory. Open afresh
+at offset zero for each invocation. Never pipe, alias, log or commit these
+inputs. Use lowercase hex for all hashes and a single LF for each header
+separator. Keep approved pins independently of the files being checked.
+
 ## Package and sign the host
 
-`handkite-release-package` signs an existing frozen build with one certificate
-you pin by SHA1:
+In a separate private `source` directory, place single-link copies of only
+the three arm64 executables from `bin` (Cargo outputs can be hard links).
+Use account-owned, ACL-free files with mode 0500, 0700 or 0755. Choose a
+new, absent `package_root` under a different private mode-0700 parent.
+Avoid symlinks and group- or world-writable ancestors.
 
-```sh
-handkite-release-package --source "$build_dir/aarch64-apple-darwin/release" \
-  --output "$package_root" < "$package_input"
+`package_input` starts with the independently chosen leaf certificate SHA1
+(40 hex digits) and LF, followed by this JSON shape (16 KiB maximum).
+Fill in this template before signing. The packager reads literal JSON and
+does not expand `$` placeholders. Use lowercase hex for both 40-digit Git
+IDs and all three 64-digit SHA-256 digests.
+
+- Set `$SOURCE_SHA` from `git rev-parse HEAD` in the clean checkout.
+- Set the Rust toolchain and `$COMPILER_COMMIT` from the `release` and
+  `commit-hash` lines of `rustc -Vv`.
+- Replace the sample SDK version and build with the output of
+  `xcrun --sdk macosx --show-sdk-version` and
+  `xcrun --sdk macosx --show-sdk-build-version`.
+- For each **unsigned copy**, replace its sample size with the byte count
+  from `stat -f %z` and its digest with the hex field from `shasum -a 256`.
+
+```json
+{
+  "source_sha": "$SOURCE_SHA",
+  "target": "aarch64-apple-darwin",
+  "rust": {"toolchain":"1.95.0","compiler_commit":"$COMPILER_COMMIT"},
+  "sdk": {"version":"26.0","build":"25A1"},
+  "candidates": [
+    {"name":"handkited","size":101,"sha256":"$HANDKITED_SHA256"},
+    {"name":"handkitectl","size":102,"sha256":"$HANDKITECTL_SHA256"},
+    {"name":"handkite-mcp","size":103,"sha256":"$HANDKITE_MCP_SHA256"}
+  ]
+}
 ```
 
-`package_input` is a mode-0600 file: the certificate SHA1 on the first line,
-then JSON describing the build (source commit, target, Rust toolchain, SDK and
-the pre-signing size and SHA-256 of each executable). The tool copies the three
-executables, signs each with `/usr/bin/codesign`, verifies the result and
-writes a canonical `manifest.json` over the signed bytes. It prints
-`release_package=inventory` on success. Review the manifest yourself before
-trusting its digest; the tool never treats its own output as approval.
+Use exactly these fields, one entry per binary, each 1 byte to 1 GiB.
+Rust takes three numeric components and the SDK two or three (1-3 digits
+each, no leading zeros). The SDK build takes 1-32 ASCII alphanumerics.
+
+```sh
+# "$bin/handkite-release-package" --source "$source" --output "$package_root" < "$package_input"
+```
+
+The operator signs copies and verifies them. `release_package=inventory`
+means the signed files are in `$package_root/artifacts` and their canonical
+inventory is `$package_root/manifest.json`. Independently review provenance,
+signer and signed bytes before approving the manifest digest. Preserve any
+partial output on failure.
 
 An Apple Development signature is not Developer ID distribution or
 notarization. If signing fails with `errSecInternalComponent`, check keychain
@@ -88,18 +139,17 @@ different keychain state from the desktop session.
 
 ## Release verification diagnostic
 
-`handkite-release-verify --stage ABSOLUTE_PATH` checks a staged release without
-installing it. Build it separately:
+Create one private release envelope per approved release. For `destination`,
+concatenate these bytes in order, with no labels, spaces between parts or
+trailing newline.
+
+1. Approved SHA-256 of the exact manifest (64 hex digits), then LF.
+2. Independently pinned signer certificate SHA1 (40 hex digits), then LF.
+3. Exact canonical `manifest.json` bytes (at most 16 KiB). Do not reserialize.
 
 ```sh
-cargo build --frozen --package handkite-host --bin handkite-release-verify
+# "$bin/handkite-release-verify" --stage "$package_root/artifacts" < "$destination"
 ```
-
-Redirect stdin from a mode-0600, single-link file containing:
-
-1. the 64-character lowercase hex SHA-256 of the manifest you approved, then LF;
-2. the 40-character lowercase hex SHA1 of the signing certificate, then LF;
-3. the exact canonical manifest bytes.
 
 | Standard output | Exit | Meaning |
 | --- | --- | --- |
@@ -111,8 +161,15 @@ No paths, pins or manifest contents are printed.
 
 ## Release publication command
 
-`handkite-release-publish --stage ABSOLUTE_PATH` takes the same stdin envelope.
-Under the installer lock it copies the verified artifacts into a new
+After verification passes, confirm the [fixed service layout](README.md#staged-mac-service-layout)
+exists under the effective account's home. Keep the service stopped, other
+controllers out and both user and GUI Handkite jobs absent through registration.
+
+```sh
+# "$bin/handkite-release-publish" --stage "$package_root/artifacts" < "$destination"
+```
+
+Under the installer lock the publisher copies the verified artifacts into a new
 digest-named directory under `releases/`, writes a receipt and re-verifies the
 pair. It never changes `releases/current` or starts the service.
 
@@ -128,18 +185,22 @@ repair step.
 
 ## Device agreement diagnostic
 
-`handkite-device-agreement` confirms that the attached phone matches the device
-binding in your protected host config. Build it separately:
-
-```sh
-cargo build --frozen --package handkite-host --bin handkite-device-agreement
-```
-
-`--service` reads the binding from the fixed host config. `--pinned-stdin`
-reads an independently recorded binding from a mode-0600 file:
+Record `binding` independently of config and live discovery. Use exactly
+these fields (synthetic example, 4096 bytes maximum).
 
 ```json
 {"schema_version":1,"device_key":"phone","usb_id":"test-device"}
+```
+
+Use 1-64 ASCII letters, digits, underscores or hyphens for the key and
+1-128 bytes without whitespace or controls for the USB ID. The private
+`config/host.json` (mode 0600, at most 4096 bytes) must match both fields
+and include the installed `wda_runner_bundle_id` for staging and registration. Omit `schema_version`
+from that config. The diagnostic's `--service` form uses config alone for
+the expected identity. Check the independent pin against config and USB.
+
+```sh
+# "$bin/handkite-device-agreement" --pinned-stdin < "$binding"
 ```
 
 It prints `device_agreement=pass` (exit 0) or
@@ -149,30 +210,76 @@ agreement, deadline) and never print device identifiers.
 
 ## Install, upgrade and roll back
 
-Releases live side by side under
-`~/Library/Application Support/Handkite/releases/`, and `releases/current`
-selects one. Selection changes are atomic and journaled, and always run with
-the service stopped:
+Use a verified published destination on stdin and the binding on FD 3.
+Choose **one** operation. Initial selection requires no `releases/current`.
+For either update, FD 4 takes the full `previous` release envelope matching
+the current selection. The two published digests must differ. For rollback
+put the older release on stdin and the currently selected newer one on FD 4.
 
-- **First install.** `handkite-select-initial` selects a published release when
-  no current selection exists.
-- **Upgrade.** `handkite-select-update --operation upgrade` moves `current` from
-  the release it names as previous to a different published release.
-- **Roll back.** `handkite-select-update --operation rollback` names the older
-  release explicitly; it never infers one from history.
+```sh
+# "$bin/handkite-select-initial" --binding-fd 3 3< "$binding" < "$destination"
+# "$bin/handkite-select-update" --operation upgrade --binding-fd 3 --previous-fd 4 3< "$binding" 4< "$previous" < "$destination"
+# "$bin/handkite-select-update" --operation rollback --binding-fd 3 --previous-fd 4 3< "$binding" 4< "$previous" < "$destination"
+```
 
-Both commands verify the published releases and the attached device before
-committing, preserve files on every failure, and report whether the selection
-may have been applied. Previous releases are retained, so rolling back is
-another explicit selection, not a rebuild.
+Selection verifies device agreement and atomically changes `current`.
+Require exit 0 and `initial_select=selected` or `update_select=selected`.
+On failure (1 rejected, 2 invalid, 3 unknown), lost output or interruption,
+stop. Preserve all files, including residues. Never retry, remove a journal
+or change the link by hand. Initial selection has no resume command.
+
+### Interrupted upgrade or rollback
+
+Keep the original operation and all three inputs in their original roles.
+`journal_sha256` must be the independently reviewed and pinned SHA-256
+(64 lowercase hex digits) of the exact protected mode-0400
+`releases/.selection-pending.json` bytes. Neither release digest suffices.
+Never derive approval from whatever file is present. Without independent
+evidence for this transaction, stop.
+
+For an interrupted upgrade, inspect first. For rollback substitute
+`rollback` for `upgrade` in both templates.
+
+```sh
+# "$bin/handkite-select-update" --operation upgrade --binding-fd 3 --previous-fd 4 --inspect-pending "$journal_sha256" 3< "$binding" 4< "$previous" < "$destination"
+```
+
+Inspection observes selection without contacting the phone. Even exit 0
+with `update_select=inspected` grants no permission to proceed. Stop on
+`observation=destination`, `observation=conflict` or any uncertainty.
+Only for `observation=previous` and separate approval to complete the
+original unapplied transaction, resume once with the same pin. This
+rechecks the retained candidate, absent jobs and live device agreement.
+
+```sh
+# "$bin/handkite-select-update" --operation upgrade --binding-fd 3 --previous-fd 4 --resume-pending "$journal_sha256" 3< "$binding" 4< "$previous" < "$destination"
+```
 
 ## Service registration
 
-`handkite-service-stage` renders the launchd descriptor for the fixed
-`releases/current/handkited` path, and `handkite-service-register` installs it
-as `~/Library/LaunchAgents/com.handkite.host.plist`. Registration does not
-start the job; bootstrap it with `launchctl` once you have checked the selected
-release and runner.
+Use the confirmed **selected** release envelope as `destination`. Stage
+once in the empty fixed `launchd/` directory. Require `service_stage=staged`
+and review `com.handkite.host.plist` for `releases/current/handkited` with
+`--owned-wda`. Staging does not query the phone. If already staged, leave
+the protected descriptor in place for registration to verify.
+
+```sh
+# "$bin/handkite-service-stage" --binding-fd 3 3< "$binding" < "$destination"
+```
+
+Registration requires the existing protected `~/Library/LaunchAgents/`
+directory. It rechecks selection, staged bytes and live device agreement,
+then publishes the mode-0400 plist under the same name without overwriting.
+
+```sh
+# "$bin/handkite-service-register" --binding-fd 3 3< "$binding" < "$destination"
+```
+
+Require exit 0 with `service_register=registered` or
+`service_register=verified_existing` (exact protected match). Stop and
+preserve evidence on any other result. Registration does not bootstrap
+the job. Treat activation as a separate decision after checking the
+selection, runner validity and exclusive device ownership.
 
 ## PIN unlock
 
