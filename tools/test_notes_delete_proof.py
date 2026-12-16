@@ -171,6 +171,33 @@ class NotesDeleteProofTests(unittest.TestCase):
             item["result"]["content"] = [{"type": "text", "text": json.dumps(payload)}]
         self.assertEqual(self.qualify(v)["semantic_outcome"], "absent")
 
+    def test_present_content_cannot_hide_a_broken_primary_mirror(self):
+        for index in range(3):
+            values = fixtures()
+            result = values[index]["result"]
+            text = {"type": "text", "text": json.dumps(result["structuredContent"])}
+            for content in (None, {}, "private", [], [None], [None, text],
+                            [{"text": text["text"]}], [dict(text, type="image")],
+                            [{"type": "text", "text": False}]):
+                with self.subTest(index=index, content_type=type(content).__name__):
+                    result["content"] = content
+                    outcome = self.qualify(values)
+                    self.assertEqual(outcome["semantic_outcome"], "unknown")
+                    self.assertNotIn("private", json.dumps(outcome))
+
+    def test_only_the_primary_block_mirrors_the_proof(self):
+        for include_image in [False, True]:
+            values = fixtures()
+            for i, response in enumerate(values):
+                result = response["result"]
+                blocks = [{"type": "text", "text": json.dumps(result["structuredContent"])}]
+                if i == 1:
+                    blocks.append({"type": "text", "text": '{"metadata":{"revision":3}}'})
+                if include_image:
+                    blocks.append({"type": "image", "mimeType": "image/png", "data": "AQID"})
+                result["content"] = blocks
+            self.assertEqual(self.qualify(values)["semantic_outcome"], "absent")
+
     def test_mirrored_proof_requires_matching_json_types(self):
         for index, path, replacement in [
             (0, ("notes_owned_note", "version"), True),

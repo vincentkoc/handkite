@@ -65,9 +65,13 @@ def _payload(reply, *, allow_error=False):
     _need("isError" not in result or type(result["isError"]) is bool, "invalid_proof_shape")
     _need(allow_error or result.get("isError", False) is False, "producer_refused")
     value = result.get("structuredContent")
-    text = result.get("content", [])
-    if type(text) is list and text and type(text[0]) is dict:
-        encoded = text[0].get("text")
+    if "content" in result:
+        # The first text block mirrors the primary payload. Action replies
+        # can append an independent observation and an image.
+        blocks = result["content"]
+        _need(type(blocks) is list and blocks and type(blocks[0]) is dict
+              and blocks[0].get("type") == "text", "missing_producer_response")
+        encoded = blocks[0].get("text")
         _need(type(encoded) is str and len(encoded) <= 2 * 1024 * 1024, "missing_producer_response")
         decoded = json.loads(encoded, object_pairs_hook=_unique_object)
         _need("structuredContent" not in result or _same_json(value, decoded),
