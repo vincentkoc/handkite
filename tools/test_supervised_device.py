@@ -497,6 +497,31 @@ class BrokerTests(unittest.TestCase):
                     self.assertEqual(last["diagnostic"]["stage"],
                                      "operator" if seam == "action_failure" else "cleanup")
 
+    def test_clock_plan_callbacks_leave_the_attempt_stopped_with_cleanup(self):
+        f = self.fixture(6, "clock-once")
+        p, stops = f.open()
+        self.addCleanup(p.close)
+        self.addCleanup(stops.close)
+        output = broker.Output(io.StringIO())
+        fake = Fake(f)
+        native = broker.Native.__new__(broker.Native)
+        native.p, native.env = p, {}
+        fake.clock = native.clock
+        stderr = plan_record(True, False, False) + clock_plan_refusal()
+        with patch.object(broker, "Child") as child, patch.object(
+                stops, "rotate", side_effect=AssertionError("marker mutation")):
+            child.return_value.wait.return_value = (1, b"", stderr, False)
+            self.assertEqual(broker.supervise(p, fake, stops, output, -1), 3)
+            child.assert_called_once()
+            child.return_value.wait.assert_called_once()
+        self.assertEqual((fake.cleanups, fake.native_calls), (1, 2))
+        self.assertEqual(f.receipt, f.snapshot())
+        terminal = json.loads(output.stream.getvalue().splitlines()[-1])
+        self.assertEqual(terminal, {"mode": "clock-once", "phase": "stopped",
+            "result": "review_required", "dispatch_count": 1,
+            "diagnostic": {"stage": "operator", "runner_callbacks": {
+                "bundle_ready": True, "runner_ready": False, "ui_initializing": False}}})
+
     def test_contenders_cannot_both_dispatch_across_preflight_lock_and_rename(self):
         f = self.fixture()
         barrier, waiter = threading.Barrier(2), threading.Event()
@@ -685,7 +710,100 @@ class BrokerAclTests(unittest.TestCase):
             stops.check()
 
 
+def plan_record(bundle, runner, ui):
+    return (f"handkited: runner_startup_stage=plan_start_unproven bundle_ready={bundle} "
+            f"runner_ready={runner} ui_initializing={ui}\n").lower().encode("ascii")
+
+
+PLAN_REFUSAL = (b"handkite-unlock-once: unlock_idle=refused reason=runner_unavailable "
+                b"runner=PlanStartUnproven\n")
+
+
+def clock_plan_refusal():
+    return (b"touch_trial_owned_step=runner_startup elapsed_us=800 outcome=failed "
+            b"reason=runner_plan_start_unproven\n" + b"".join(
+                b"touch_trial_owned_step=" + step + b" elapsed_us=none outcome=skipped reason=none\n"
+                for step in (b"session_settings_transaction", b"clock_launch", b"tab_detection",
+                             b"preflight_1", b"preflight_2", b"tap", b"postcheck", b"session_close",
+                             b"runner_join")) +
+            b"touch_trial_owned_step=total elapsed_us=900 outcome=failed reason=terminal_error\n"
+            b"touch_trial_owned_auto_clock=refused reason=runner_unavailable\n")
+
+
 class PureTests(unittest.TestCase):
+    def test_plan_callbacks_remain_bound_to_the_exact_refusal(self):
+        from itertools import product
+        for bundle, runner, ui in product([False, True], repeat=3):
+            callbacks = {"bundle_ready": bundle, "runner_ready": runner, "ui_initializing": ui}
+            startup = b"handkited: runner_startup_stage=profile_expiring hours=10\n"
+            if runner:
+                startup += b"handkited: runner_startup_stage=runner_ready\n"
+            if ui:
+                startup += b"handkited: runner_startup_stage=ui_initializing\n"
+            diagnostic = plan_record(bundle, runner, ui)
+            result = (1, b"", startup + diagnostic + PLAN_REFUSAL, False)
+            self.assertEqual(broker.pin_result(result), (False, True))
+            self.assertEqual(broker.pin_diagnostic(result), {
+                "exit_code": 1, "child_integrity": "checked", "reported_outcome": "refused",
+                "reason": "runner_unavailable", "runner": "PlanStartUnproven",
+                "runner_callbacks": callbacks})
+            self.assertEqual(broker.clock_plan_callbacks(
+                (1, b"", startup + diagnostic + clock_plan_refusal(), False)), callbacks)
+            self.assertNotIn(diagnostic, broker.RUNNER_PROGRESS)
+            self.assertEqual(broker.pin_stderr(diagnostic), diagnostic)
+            self.assertTrue(all(type(value) is bool
+                                for value in broker.pin_diagnostic(result)["runner_callbacks"].values()))
+
+    def test_unbound_plan_callbacks_cannot_authorize_or_disclose(self):
+        record = plan_record(True, False, False)
+        for invalid in (record * 2, record[:-1], record[:-1] + b" extra\n", record + b"private\n",
+                        record.replace(b"true", b"1"), record.replace(b"true", b"True"),
+                        record.replace(b"bundle_ready", b"runner_ready"), record.replace(b"\n", b"\r\n"),
+                        b"handkited: runner_startup_stage=profile_expired\n" + record,
+                        b"handkited: runner_startup_stage=runner_ready\n" + record):
+            result = (1, b"", invalid + PLAN_REFUSAL, False)
+            self.assertEqual(broker.pin_result(result), (False, False))
+            self.assertEqual(broker.pin_diagnostic(result)["reported_outcome"], "unclassified")
+            self.assertNotIn("private", json.dumps(broker.pin_diagnostic(result)))
+            self.assertIsNone(broker.clock_plan_callbacks((1, b"", invalid + clock_plan_refusal(), False)))
+        for code, stdout, fault in ((0, b"", False), (1, b"extra", False), (1, b"", True)):
+            result = (code, stdout, record + PLAN_REFUSAL, fault)
+            self.assertEqual(broker.pin_result(result), (False, False))
+            self.assertNotIn("runner_callbacks", broker.pin_diagnostic(result))
+            self.assertIsNone(broker.clock_plan_callbacks((code, stdout, record + clock_plan_refusal(), fault)))
+        for bad in (PLAN_REFUSAL + record, record, record + PLAN_REFUSAL.replace(
+                b"PlanStartUnproven", b"AuthorizationRequired")):
+            result = (1, b"", bad, False)
+            self.assertEqual(broker.pin_result(result), (False, False))
+            self.assertNotIn("runner_callbacks", broker.pin_diagnostic(result))
+        for stdout in (b"unlock_idle=code_submitted\n", b"unlock_idle=already_unlocked\n"):
+            result = (0, stdout, record, False)
+            self.assertEqual(broker.pin_result(result), (False, False))
+            self.assertEqual(broker.pin_diagnostic(result)["reported_outcome"], "unclassified")
+        terminal = clock_plan_refusal()
+        for bad in (terminal[:-1], terminal + b"private\n", terminal * 2,
+                    terminal.replace(b"preflight_2", b"preflight_1"),
+                    terminal.replace(b"runner_plan_start_unproven", b"runner_exited"),
+                    terminal.replace(b"tap elapsed_us=none outcome=skipped", b"tap elapsed_us=9 outcome=complete"),
+                    terminal.replace(b"total elapsed_us=900", b"total elapsed_us=1")):
+            self.assertIsNone(broker.clock_plan_callbacks((1, b"", record + bad, False)))
+
+    def test_pending_automation_wait_cannot_be_a_plan_timeout(self):
+        auth = b"handkited: runner_startup_stage=authorization_required owner_window_seconds=180\n"
+        wait = b"handkited: runner_startup_stage=automation_waiting\n"
+        done = b"handkited: runner_startup_stage=automation_finished\n"
+        record = plan_record(False, False, False)
+        for prefix in (auth, auth + wait, done, wait + done, auth + done, auth + wait + done + wait,
+                       auth + wait + wait + done, (auth + wait + done) * 2):
+            result = (1, b"", prefix + record + PLAN_REFUSAL, False)
+            self.assertEqual(broker.pin_result(result), (False, False))
+            self.assertNotIn("runner_callbacks", broker.pin_diagnostic(result))
+            self.assertIsNone(broker.clock_plan_callbacks((1, b"", prefix + record + clock_plan_refusal(), False)))
+        for prefix in (auth + wait + done, auth + (wait + done) * 2):
+            result = (1, b"", prefix + record + PLAN_REFUSAL, False)
+            self.assertEqual(broker.pin_result(result), (False, True))
+            self.assertEqual(broker.pin_diagnostic(result)["runner"], "PlanStartUnproven")
+
     def test_runner_startup_logs_preserve_exact_result_and_failure_contracts(self):
         startup = (b"handkited: runner_startup_stage=runner_ready\n"
                    b"handkited: runner_startup_stage=ui_initializing\n"

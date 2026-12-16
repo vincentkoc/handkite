@@ -50,6 +50,11 @@ RUNNER_INITIALIZATION = re.compile(
     rb"handkited: runner_initialization_failure automation_waiting=(?:true|false) "
     rb"local_authentication=(?:true|false) local_authentication_code="
     rb"(?:None|Some\((0|-?[1-9][0-9]{0,9})\))\n")
+RUNNER_PLAN = re.compile(
+    rb"handkited: runner_startup_stage=plan_start_unproven bundle_ready=(?P<bundle_ready>true|false) "
+    rb"runner_ready=(?P<runner_ready>true|false) ui_initializing=(?P<ui_initializing>true|false)\n")
+PLAN_REFUSAL = (b"handkite-unlock-once: unlock_idle=refused reason=runner_unavailable "
+                b"runner=PlanStartUnproven\n")
 
 
 def runner_startup_line(line):
@@ -63,6 +68,68 @@ def pin_stderr(stderr):
     """Remove only complete startup records with fixed fields and bounded values."""
     return b"".join(line for line in stderr.splitlines(keepends=True)
                     if not runner_startup_line(line))
+
+
+def plan_failure(result):
+    """Keep the diagnostic attached to its refusal. It is never a progress event."""
+    code, out, err, fault = result
+    if type(code) is not int or code != 1 or out != b"" or fault is not False or profile_failure(err):
+        return None
+    records = pin_stderr(err)
+    line, newline, terminal = records.partition(b"\n")
+    match = RUNNER_PLAN.fullmatch(line + newline)
+    if not match or not err.endswith(records):
+        return None
+    callbacks = {key: value == b"true" for key, value in match.groupdict().items()}
+    prefix = err[:-len(records)].splitlines(keepends=True)
+    if any(RUNNER_INITIALIZATION.fullmatch(row) for row in prefix):
+        return None
+    # An open authorization wait has its own failure category. Only the first
+    # wait opens the owner window, and every wait must finish before this error.
+    auth = b"handkited: runner_startup_stage=authorization_required owner_window_seconds=180\n"
+    wait = b"handkited: runner_startup_stage=automation_waiting\n"
+    done = b"handkited: runner_startup_stage=automation_finished\n"
+    events = [row for row in prefix if row in (auth, wait, done)]
+    if events and (len(events) < 3 or events != [auth] + [wait, done] * (len(events) // 2)):
+        return None
+    for stage in ("runner_ready", "ui_initializing"):
+        if not callbacks[stage] and b"handkited: runner_startup_stage=" + stage.encode() + b"\n" in prefix:
+            return None
+    return terminal, callbacks
+
+
+def pin_records(result):
+    refusal = plan_failure(result)
+    if refusal and refusal[0] == PLAN_REFUSAL:
+        return refusal
+    return pin_stderr(result[2]), None
+
+
+def clock_plan_callbacks(result):
+    refusal = plan_failure(result)
+    if refusal is None:
+        return None
+    terminal, callbacks = refusal
+    # Match OwnedReceipts::render in producer order. No step after runner
+    # startup can have executed on this failure path.
+    skipped = b"".join(b"touch_trial_owned_step=" + step + b" elapsed_us=none outcome=skipped reason=none\n"
+                       for step in (b"session_settings_transaction", b"clock_launch", b"tab_detection",
+                                    b"preflight_1", b"preflight_2", b"tap", b"postcheck", b"session_close",
+                                    b"runner_join"))
+    receipt = re.fullmatch(
+        rb"touch_trial_owned_step=runner_startup elapsed_us=(0|[1-9][0-9]{0,38}) "
+        rb"outcome=failed reason=runner_plan_start_unproven\n" + skipped +
+        rb"touch_trial_owned_step=total elapsed_us=(0|[1-9][0-9]{0,38}) outcome=failed reason=terminal_error\n"
+        rb"touch_trial_owned_auto_clock=refused reason=runner_unavailable\n", terminal)
+    if receipt and int(receipt[1]) <= int(receipt[2]):
+        return callbacks
+    return None
+
+
+class ClockPlanRefused(Refused):
+    def __init__(self, callbacks):
+        super().__init__("clock_unproven")
+        self.callbacks = callbacks
 
 
 ROLES = {"config": 0o600, "binding": 0o600, "receipt": 0o600,
@@ -402,6 +469,9 @@ class Native:
             self.p.path("config"), "--transport", "w3c"], self.env, subprocess.DEVNULL,
             self.p.root, self.p.files["probe"].check)
         code, out, err, fault = self.child.wait()
+        callbacks = clock_plan_callbacks((code, out, err, fault))
+        if callbacks is not None:
+            raise ClockPlanRefused(callbacks)
         allowed = all(re.fullmatch(rb"touch_trial_owned_step=[a-z_0-9]+ elapsed_us=(?:[0-9]+|none) outcome=[a-z_]+ reason=[a-z_]+|touch_trial_owned_auto_clock=[a-z_]+(?: reason=[a-z_]+)?", line)
                       for line in err.splitlines())
         require(code == 0 and out == b"touch_trial_owned_auto_clock=confirmed transport=w3c\n" and
@@ -488,7 +558,7 @@ def pin_result(result):
     if profile_failure(err) and out in (b"unlock_idle=code_submitted\n",
                                         b"unlock_idle=already_unlocked\n"):
         return False, False
-    err = pin_stderr(err)
+    err, _ = pin_records(result)
     submitted = code == 0 and out == b"unlock_idle=code_submitted\n" and not err and not fault
     zero = code == 0 and out == b"unlock_idle=already_unlocked\n" and not err
     zero |= code == 1 and not out and bool(re.fullmatch(
@@ -508,7 +578,7 @@ def profile_failure(stderr):
 def pin_diagnostic(result, fault_reason=None):
     code, out, err, fault = result
     failed_profile = profile_failure(err)
-    err = pin_stderr(err)
+    err, callbacks = pin_records(result)
     summary = {"exit_code": code if type(code) is int and -255 <= code <= 255 else None,
                "child_integrity": "unproven" if fault else "checked",
                "reported_outcome": "unclassified"}
@@ -560,6 +630,8 @@ def pin_diagnostic(result, fault_reason=None):
             return summary
         summary["reported_outcome"] = fields[0][1]
         summary.update(values)
+        if callbacks is not None:
+            summary["runner_callbacks"] = callbacks
     except UnicodeDecodeError:
         pass
     return summary
@@ -680,7 +752,7 @@ def supervise(profile, backend, stops, output, stdin):
         require(not output.failed, "output_failed")
         output.emit(mode, "complete", "confirmed", dispatched)
         return 0 if not output.failed else 3
-    except Exception:
+    except Exception as error:
         failed_stage = stage
         if rotated:
             try:
@@ -698,7 +770,10 @@ def supervise(profile, backend, stops, output, stdin):
             except Exception:
                 pass
         # No restart, replacement child, or inferred success after lost output.
-        output.emit(mode, "stopped", "review_required", dispatched, {"stage": failed_stage})
+        diagnostic = {"stage": failed_stage}
+        if mode == "clock-once" and failed_stage == "operator" and isinstance(error, ClockPlanRefused):
+            diagnostic["runner_callbacks"] = error.callbacks
+        output.emit(mode, "stopped", "review_required", dispatched, diagnostic)
         return 3
 
 

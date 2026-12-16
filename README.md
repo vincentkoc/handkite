@@ -127,6 +127,10 @@ cleanup deadline fails explicitly; it never selects another process or retries
 the signal.
 Startup receipts distinguish an unproven test-plan callback, an unresolved UI
 Automation authorization wait, initialization failure, and bootstrap failure.
+When the plan never starts, the runner reports whether it observed bundle
+readiness, runner readiness and UI initialization before the deadline. For
+a matching supervised Clock or operator refusal, `runner_callbacks` carries
+these three booleans. A callback alone cannot prove startup or justify replay.
 Known XCTest initialization failures that carry `LocalAuthentication` or
 `enabling automation mode`, or occur during an observed automation wait, use
 the authorization category. Other initialization failures remain separate.
