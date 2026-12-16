@@ -1243,9 +1243,7 @@ async fn projected_targets_with_diagnostics(
         };
         let snapshot_cost = matches!(&plan, Some(CapturePlan::Snapshot(_)))
             .then(|| cached_for_key.expect("proven snapshot reuse").cost.clone());
-        let mut work_started = false;
-        let work = async {
-            work_started = true;
+        let capture = async {
             let Captured {
                 xml,
                 items,
@@ -1326,11 +1324,24 @@ async fn projected_targets_with_diagnostics(
             }
             Ok((raw, entries, snapshot, reused))
         };
-        let result = match snapshot_cost {
-            Some(cost) => budget::snapshot_context(&cost, work).await?,
-            None => target_context(wda, &key.session, work).await?,
+        // A refusal via `?` completes the future. Only the rich-context timeout
+        // can drop started work before it returns to this wrapper.
+        let mut work_started = false;
+        let mut work_completed = false;
+        let work = async {
+            work_started = true;
+            let result = capture.await;
+            work_completed = true;
+            result
         };
-        let (raw, entries, snapshot, was_reused) = match result {
+        let result = match snapshot_cost {
+            Some(cost) => budget::snapshot_context(&cost, work).await,
+            None => target_context(wda, &key.session, work).await,
+        };
+        if work_started && !work_completed {
+            outcome("target_capture_work_completed", false);
+        }
+        let (raw, entries, snapshot, was_reused) = match result? {
             Ok(result) => result,
             Err(error) => {
                 if error == TargetWorkError::Budget {
@@ -2656,6 +2667,56 @@ mod tests {
                 usize::from(!matches!(case, 0 | 6))
             );
             assert_eq!(fake.settings_writes.get(), if case == 6 { 0 } else { 2 });
+            assert_eq!(fake.inputs.get(), 0);
+        }
+        runner.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn first_target_capture_reports_only_interrupted_work_after_restoration() {
+        let runner = tokio::spawn(async {});
+        let key = fixture_key(runner.id());
+        for (source_secs, restore_fails, reason, elapsed_secs) in [
+            (60, false, "target_capture_work_completed", 47),
+            (60, true, "target_capture_work_completed", 47),
+            (1, false, "target_capture_scale", 3),
+        ] {
+            let mut fake = FullCapture::new();
+            fake.source_delay = Duration::from_secs(source_secs);
+            fake.restoration_delay = Duration::from_secs(2);
+            fake.restoration_fails = restore_fails;
+            if source_secs == 1 {
+                // The joined reads resume and return an ordinary validation error.
+                fake.scale = 0.;
+            }
+            let mut stage = AdapterDiagnostic::TargetCapture;
+            let mut outcomes = Vec::new();
+            let started = tokio::time::Instant::now();
+            let result = projected_targets_with_diagnostics(
+                &fake,
+                &key,
+                None,
+                fixture_projection,
+                &mut stage,
+                |check, ok| outcomes.push((check, ok)),
+            )
+            .await;
+            assert_eq!(started.elapsed(), Duration::from_secs(elapsed_secs));
+            assert_eq!(outcomes, [(reason, false)]);
+            if restore_fails {
+                assert!(result.is_err(), "restoration failure takes precedence");
+                assert_ne!(*fake.settings.borrow(), FullCapture::original_settings());
+            } else {
+                assert!(result.unwrap().is_err());
+                assert_eq!(stage.code(), "AdapterTargetCapture");
+                assert_eq!(*fake.settings.borrow(), FullCapture::original_settings());
+            }
+            assert_eq!(fake.settings_writes.get(), 2);
+            assert_eq!(fake.preflight_reads.get(), 1);
+            assert_eq!(fake.source_reads.get(), 1);
+            assert_eq!(fake.inventory_reads.get(), 1);
+            assert_eq!(fake.image_reads.get(), 1);
+            assert_eq!(fake.active_reads.get(), 0);
             assert_eq!(fake.inputs.get(), 0);
         }
         runner.await.unwrap();
