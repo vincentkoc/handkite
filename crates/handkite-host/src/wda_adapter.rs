@@ -581,7 +581,11 @@ impl WdaAdapter {
         })
     }
 
-    fn capture_for_action(&self, allow_reuse: bool) -> Result<CheckedCapture, AdapterError> {
+    fn capture_for_action(
+        &self,
+        action: &Action,
+        allow_reuse: bool,
+    ) -> Result<CheckedCapture, AdapterError> {
         if allow_reuse {
             let key = self.cache_key();
             if let Some(previous) = self.cache.take_full(key.as_ref(), Instant::now()) {
@@ -589,7 +593,8 @@ impl WdaAdapter {
                 let mut timings = crate::timing::enabled().then(CaptureTimings::default);
                 let result = {
                     let _probe = crate::timing::Span::new("tree_cache_probe");
-                    self.capture_frame(timings.as_mut())
+                    let candidate = matches!(action, Action::Swipe { .. }).then_some(&previous);
+                    self.capture_frame_for(candidate, timings.as_mut())
                 };
                 let current = match result {
                     Ok(frame) => frame,
@@ -598,12 +603,18 @@ impl WdaAdapter {
                         return Err(error);
                     }
                 };
-                let same = previous.matches(
-                    &current.screenshot,
-                    &current.app,
-                    current.reported,
-                    Instant::now(),
-                );
+                let same = match current {
+                    Some(frame) => previous.matches(
+                        &frame.screenshot,
+                        &frame.app,
+                        frame.reported,
+                        Instant::now(),
+                    ),
+                    None => {
+                        crate::timing::outcome("tree_cache_fresh_before_read", false);
+                        false
+                    }
+                };
                 crate::timing::outcome("tree_cache_hit", same);
                 if same {
                     if let Some(mut timings) = timings {
@@ -624,33 +635,59 @@ impl WdaAdapter {
 
     fn capture_frame(
         &self,
-        mut timings: Option<&mut CaptureTimings>,
+        timings: Option<&mut CaptureTimings>,
     ) -> Result<CapturePayload, AdapterError> {
+        self.capture_frame_for(None, timings)?.ok_or(AdapterError)
+    }
+
+    fn capture_frame_for(
+        &self,
+        candidate: Option<&cache::Full>,
+        timings: Option<&mut CaptureTimings>,
+    ) -> Result<Option<CapturePayload>, AdapterError> {
+        Self::checked_frame(
+            candidate,
+            timings,
+            &Instant::now,
+            || self.validate_owned(),
+            |timings| {
+                self.runtime
+                    .as_ref()
+                    .expect("adapter runtime")
+                    .block_on(Self::capture_payload(
+                        &UsbWda::new(self.usb.clone()),
+                        None,
+                        &Instant::now,
+                        timings,
+                        None,
+                    ))
+                    .map_err(Into::into)
+            },
+        )
+    }
+
+    fn checked_frame(
+        candidate: Option<&cache::Full>,
+        mut timings: Option<&mut CaptureTimings>,
+        clock: &impl Fn() -> Instant,
+        validate: impl Fn() -> Result<(), AdapterError>,
+        read: impl FnOnce(Option<&mut CaptureTimings>) -> Result<CapturePayload, AdapterError>,
+    ) -> Result<Option<CapturePayload>, AdapterError> {
         measure(
             timings.as_deref_mut(),
             Stage::OwnershipBefore,
-            &Instant::now,
+            clock,
             |_| 0,
-            || self.validate_owned(),
+            &validate,
         )?;
-        let frame =
-            self.runtime
-                .as_ref()
-                .expect("adapter runtime")
-                .block_on(Self::capture_payload(
-                    &UsbWda::new(self.usb.clone()),
-                    None,
-                    &Instant::now,
-                    timings.as_deref_mut(),
-                    None,
-                ))?;
-        measure(
-            timings,
-            Stage::OwnershipAfter,
-            &Instant::now,
-            |_| 0,
-            || self.validate_owned(),
-        )?;
+        // The ownership check can outlive a swipe's cached tree. Skip only the
+        // optional comparison in that case. The full pair still starts afresh.
+        let frame = if candidate.is_some_and(|previous| !previous.fresh(clock())) {
+            None
+        } else {
+            Some(read(timings.as_deref_mut())?)
+        };
+        measure(timings, Stage::OwnershipAfter, clock, |_| 0, validate)?;
         Ok(frame)
     }
 
@@ -1515,7 +1552,7 @@ impl DeviceAdapter for WdaAdapter {
             })
             .map_err(Into::into)
         } else {
-            self.capture_for_action(use_hint)
+            self.capture_for_action(action, use_hint)
         };
         let (mut observation, mut captured_at, mut reported_lock) = capture.inspect_err(|_| {
             self.error_diagnostic = Some(AdapterDiagnostic::PreActionCapture);
@@ -2498,6 +2535,122 @@ mod tests {
             assert_eq!(*calls.borrow(), ["native", "capture", "native"]);
             assert_eq!((before, after), (LockState::Locked, LockState::Locked));
         }
+    }
+
+    #[tokio::test]
+    async fn swipe_probe_expiring_during_ownership_skips_only_the_optional_frame() {
+        use std::cell::Cell;
+
+        let task = tokio::spawn(std::future::pending::<()>());
+        let mut raw = home_sample(false);
+        raw.accessibility_tree =
+            r#"<AppiumAUT><XCUIElementTypeApplication x="0" y="0" width="393" height="852"/></AppiumAUT>"#.into();
+        let key = cache::Key {
+            device: raw.connected_usb.clone(),
+            session: "fixture".into(),
+            runner: task.id(),
+        };
+        let cache = cache::Cache::default();
+        let start = Instant::now();
+        let fresh = start + Duration::from_millis(1999);
+        let expired = start + Duration::from_secs(2);
+        for enabled in [false, true] {
+            for (after_validation, after_read, expected_reads, hit) in [
+                (expired, expired, 0, false),
+                (fresh, fresh, 1, true),
+                (fresh, expired, 1, false),
+            ] {
+                cache.record_full(Some(key.clone()), &raw, start, Some(false));
+                let previous = cache.take_full(Some(&key), fresh).unwrap();
+                let now = Cell::new(fresh);
+                let checks = Cell::new(0);
+                let reads = Cell::new(0);
+                let mut timings = CaptureTimings::default();
+                let frame = WdaAdapter::checked_frame(
+                    Some(&previous),
+                    enabled.then_some(&mut timings),
+                    &|| now.get(),
+                    || {
+                        if checks.get() == 0 {
+                            now.set(after_validation);
+                        }
+                        checks.set(checks.get() + 1);
+                        Ok(())
+                    },
+                    |_| {
+                        assert_eq!(checks.get(), 1);
+                        reads.set(reads.get() + 1);
+                        now.set(after_read);
+                        Ok(CapturePayload {
+                            presentation_only: false,
+                            tree: None,
+                            app: raw.state.foreground_app.clone().unwrap(),
+                            reported: Some(false),
+                            screenshot: raw.screenshot.clone(),
+                            finished: now.get(),
+                        })
+                    },
+                )
+                .unwrap();
+                assert_eq!((checks.get(), reads.get()), (2, expected_reads));
+                assert_eq!(
+                    frame.is_some_and(|frame| previous.matches(
+                        &frame.screenshot,
+                        &frame.app,
+                        frame.reported,
+                        now.get(),
+                    )),
+                    hit
+                );
+                assert_eq!(previous.captured_at, start);
+                assert!(cache.take_full(Some(&key), fresh).is_none());
+                let report = serde_json::to_value(timings).unwrap();
+                assert_eq!(
+                    report["stages"].as_array().unwrap().len(),
+                    if enabled { 2 } else { 0 }
+                );
+                assert!(report.get("reused_tree").is_none());
+            }
+        }
+        // A failed read that actually started must not become a cache miss.
+        cache.record_full(Some(key.clone()), &raw, start, Some(false));
+        let previous = cache.take_full(Some(&key), fresh).unwrap();
+        let checks = Cell::new(0);
+        let now = Cell::new(fresh);
+        let result = WdaAdapter::checked_frame(
+            Some(&previous),
+            None,
+            &|| now.get(),
+            || {
+                checks.set(checks.get() + 1);
+                Ok(())
+            },
+            |_| {
+                now.set(expired);
+                Err(AdapterError)
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!((checks.get(), now.get()), (1, expired));
+
+        for fail_at in [1, 2] {
+            cache.record_full(Some(key.clone()), &raw, start, Some(false));
+            let previous = cache.take_full(Some(&key), fresh).unwrap();
+            let checks = Cell::new(0);
+            let result = WdaAdapter::checked_frame(
+                Some(&previous),
+                None,
+                &|| expired,
+                || {
+                    checks.set(checks.get() + 1);
+                    (checks.get() != fail_at).then_some(()).ok_or(AdapterError)
+                },
+                |_| panic!("expired swipe should not read a probe frame"),
+            );
+            assert!(result.is_err());
+            assert_eq!(checks.get(), fail_at);
+        }
+        task.abort();
     }
 
     #[test]
