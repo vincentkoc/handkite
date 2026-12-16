@@ -183,6 +183,32 @@ mod tests {
     }
 
     #[test]
+    fn capture_outcome_envelope_contains_only_correlation_stage_and_result() {
+        let row = serde_json::to_value(Envelope {
+            sequence: 12,
+            record: Record::Outcome {
+                handkite_timing: 1,
+                pid: 9,
+                operation: 7,
+                stage: "target_capture_work_completed",
+                ok: false,
+            },
+        })
+        .unwrap();
+        assert_eq!(
+            row,
+            serde_json::json!({
+                "sequence": 12,
+                "handkite_timing": 1,
+                "pid": 9,
+                "operation": 7,
+                "stage": "target_capture_work_completed",
+                "ok": false,
+            })
+        );
+    }
+
+    #[test]
     fn native_budget_record_has_no_device_or_process_arguments() {
         let row = serde_json::to_value(Record::NativeLockBudget {
             handkite_timing: 1,
