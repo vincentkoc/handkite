@@ -47,6 +47,17 @@ def _unique_object(pairs):
     return value
 
 
+def _same_json(left, right):
+    # Python equality alone equates True, 1 and 1.0, even inside containers.
+    if type(left) is not type(right):
+        return False
+    if type(left) is dict:
+        return left.keys() == right.keys() and all(_same_json(left[k], right[k]) for k in left)
+    if type(left) is list:
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 def _payload(reply, *, allow_error=False):
     _need(type(reply) is dict, "missing_producer_response")
     result = reply.get("result", reply)
@@ -59,7 +70,8 @@ def _payload(reply, *, allow_error=False):
         encoded = text[0].get("text")
         _need(type(encoded) is str and len(encoded) <= 2 * 1024 * 1024, "missing_producer_response")
         decoded = json.loads(encoded, object_pairs_hook=_unique_object)
-        _need(value is None or value == decoded, "producer_payload_conflict")
+        _need("structuredContent" not in result or _same_json(value, decoded),
+              "producer_payload_conflict")
         value = decoded
     _need(type(value) is dict, "missing_producer_response")
     return value
@@ -166,7 +178,7 @@ def _search(payload, owned, ack, now):
     _need(all(v is True for v in guards.values()), "search_guards_unproved")
     meta = payload.get("metadata")
     _need(type(meta) is dict and meta.get("device") == owned["binding"]["device"]
-          and meta.get("window") == window and type(meta.get("revision")) is int
+          and _same_json(meta.get("window"), window) and type(meta.get("revision")) is int
           and meta["revision"] >= 0, "observation_binding_mismatch")
     state = meta.get("state")
     _need(type(state) is dict and state.get("lock") == "unlocked" and state.get("wda_ready") is True

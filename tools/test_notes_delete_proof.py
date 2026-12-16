@@ -171,6 +171,41 @@ class NotesDeleteProofTests(unittest.TestCase):
             item["result"]["content"] = [{"type": "text", "text": json.dumps(payload)}]
         self.assertEqual(self.qualify(v)["semantic_outcome"], "absent")
 
+    def test_mirrored_proof_requires_matching_json_types(self):
+        for index, path, replacement in [
+            (0, ("notes_owned_note", "version"), True),
+            (1, ("receipt", "accepted"), 1),
+            (1, ("effect_updates", 0, "token"), 3.0),
+            (2, ("notes_search_proof", "guards", "owner"), 1),
+        ]:
+            with self.subTest(path=path):
+                values = fixtures()
+                result = values[index]["result"]
+                payload = result["structuredContent"]
+                result["content"] = [{"type": "text", "text": json.dumps(payload, sort_keys=True)}]
+                self.assertEqual(self.qualify(values)["semantic_outcome"], "absent")
+                for key in path[:-1]:
+                    payload = payload[key]
+                payload[path[-1]] = replacement
+                outcome = self.qualify(values)
+                self.assertEqual(outcome["semantic_outcome"], "unknown")
+                self.assertEqual(outcome["reason"], "producer_payload_conflict")
+
+    def test_explicit_null_structured_content_conflicts_with_text_proof(self):
+        values = fixtures()
+        result = values[2]["result"]
+        result["content"] = [{"type": "text", "text": json.dumps(result["structuredContent"])}]
+        result["structuredContent"] = None
+        self.assertEqual(self.qualify(values)["reason"], "producer_payload_conflict")
+
+    def test_observation_window_requires_integer_copy_of_search_window(self):
+        values = fixtures()
+        metadata = values[2]["result"]["structuredContent"]["metadata"]
+        metadata["window"]["started_unix_ms"] = 400.0
+        outcome = self.qualify(values)
+        self.assertEqual(outcome["semantic_outcome"], "unknown")
+        self.assertEqual(outcome["reason"], "observation_binding_mismatch")
+
     def test_duplicate_text_payload_keys_cannot_hide_an_incompatible_version(self):
         v = fixtures();p = v[0]["result"].pop("structuredContent")
         text = json.dumps(p).replace('"version": 1', '"version": 2, "version": 1')
