@@ -126,6 +126,7 @@ def _ack(payload, owned):
           and _integer(ack["acknowledged_at_ms"]) >= owned["readback_at_ms"]
           and ack["association"] == "unique_owned_note_context", "delete_ownership_mismatch")
     _target(ack["target_id"])
+    _need(ack["target_id"] != owned["creation"]["target_id"], "delete_target_reused")
     receipt = payload.get("receipt")
     _need(type(receipt) is dict and receipt.get("accepted") is True
           and receipt.get("action_kind") == "tap_element"

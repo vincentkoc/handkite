@@ -75,6 +75,16 @@ class NotesDeleteProofTests(unittest.TestCase):
             v[index]["result"]["structuredContent"].pop(key)
             self.assertEqual(self.qualify(v)["semantic_outcome"], "unknown")
 
+    def test_delete_cannot_consume_the_creation_handle_again(self):
+        values = fixtures()
+        owned = values[0]["result"]["structuredContent"]["notes_owned_note"]
+        owned["creation"]["target_id"] = TARGET
+        result = self.qualify(values)
+        self.assertEqual(result["semantic_outcome"], "unknown")
+        self.assertEqual(result["reason"], "delete_target_reused")
+        self.assertIs(result["delete_accepted"], True)
+        self.assertEqual(result["delete_effect"], "unconfirmed")
+
     def test_both_native_frames_are_required(self):
         for side in ("before", "after"):
             for path, value in [("source", "cached"), ("source", "delta"),
