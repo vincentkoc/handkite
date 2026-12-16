@@ -115,6 +115,24 @@ class SwitcherFixtureTests(unittest.TestCase):
         trace = fixture();trace["events"][2]["proof"]["viewport"][2] = 400
         self.assertEqual(evaluate_fixture(trace)["return_attempts"], 0)
 
+    def test_open_attempt_revalidates_numerically_equal_gesture_fields(self):
+        for key in ("duration_ms", "end_hold_ms"):
+            for original, changed in [(1, True), (400, 400.0)]:
+                trace = fixture()
+                trace["gesture"][key] = original
+                trace["events"][0]["gesture"][key] = changed
+                with self.subTest(key=key, changed=changed):
+                    result = evaluate_fixture(trace)
+                    self.assertEqual(result["reason"], "gesture_duration_unproved")
+                    self.assertEqual((result["open_attempts"], result["return_attempts"]), (0, 0))
+        trace = fixture()
+        for p in [trace["initial"], trace["events"][0]["proof"]]:
+            p["viewport"][2] = 2
+        for key in ("from", "to"):
+            trace["gesture"][key][0] = 1
+            trace["events"][0]["gesture"][key][0] = True
+        self.assertEqual(evaluate_fixture(trace)["reason"], "gesture_outside_viewport")
+
     def test_original_window_not_renewed_and_new_return_authority_required(self):
         trace = fixture();trace["events"][0]["now_ms"] = 5150
         self.assertEqual(evaluate_fixture(trace)["open_attempts"], 0)

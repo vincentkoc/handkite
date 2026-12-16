@@ -162,6 +162,8 @@ def evaluate_fixture(trace):
                       and event["proof"]["revision"] == original["revision"]
                       and event["proof"]["window"] == original["window"]
                       and event["gesture"] == trace["gesture"], "prepared_input_changed")
+                # Equal numbers can have different JSON types at dispatch.
+                _gesture(event["gesture"], event["proof"]["viewport"])
                 result["open_attempts"] = 1  # Simulated consumption before ACK.
                 _ack(event["ack"], "swipe_with_hold", "open-1")
                 opened = event["ack"]["at_ms"]
