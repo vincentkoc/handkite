@@ -47,14 +47,19 @@ read-only surface proof does not change an earlier terminal Unconfirmed effect.
    retain the existing per-read deadlines. Recognize Switcher only through the
    positive native SpringBoard bundle **and PID**, matching source identity,
    complete paired semantics, and a unique qualified Switcher container. Both
-   frames must exclude Home, Notification Centre, lock, auth and secure/modal
-   surfaces. Missing, truncated, cached or ambiguous evidence is unknown.
+   frames must independently pass the same checks and exclude Home,
+   Notification Centre, lock, auth and secure/modal surfaces. A second read
+   must start after the first result was observed. Missing, truncated, cached
+   or ambiguous evidence is unknown.
 4. Expose only read-only card information. No card action handles, card taps,
    text, close gestures or force-quit capability are in scope. The model reports
    only card cardinality inside its invented semantic template.
 5. Obtain a separate fresh navigation revision and control lease for a guarded
    LaunchApp to the recorded original app. Recheck native unlock, owner/session,
-   current source PID, global context, display and expiry. Confirm the destination
+   current source PID, global context, display and expiry. This new capture
+   must follow the last observation and confirm the same surface. Home and
+   Switcher can share a process, so a PID match alone is insufficient.
+   Confirm the destination
    with a fresh positive native/source app identity and ordinary-app semantics,
    with Switcher absent. ACK or bundle alone is insufficient. The model requires
    a distinct return revision and permits only one return attempt.

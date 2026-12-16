@@ -182,7 +182,9 @@ class SwitcherFixtureTests(unittest.TestCase):
         trace = fixture();event = copy.deepcopy(trace["events"][1])
         trace["events"][1:2] = [event, copy.deepcopy(event), copy.deepcopy(event)]
         for i in (1, 2, 3):
-            trace["events"][i]["proof"]["revision"] = i + 1
+            start = 2100 + (i - 1) * 100
+            trace["events"][i].update(proof=proof(SPRINGBOARD, 200, start, i + 1, "read_only"),
+                                      now_ms=start + 60)
         self.assertEqual(evaluate_fixture(trace)["observations"], 2)
         self.assertEqual(evaluate_fixture(trace)["reason"], "observation_order_unproved")
         trace = fixture();trace["events"][1]["proof"]["window"] = [1950, 2100]
@@ -190,6 +192,49 @@ class SwitcherFixtureTests(unittest.TestCase):
         for index, revision in ((1, 1), (3, 3)):
             trace = fixture();trace["events"][index]["proof"]["revision"] = revision
             self.assertEqual(evaluate_fixture(trace)["reason"], "observation_revision_reused")
+
+    def test_replayed_windows_cannot_supply_return_authority(self):
+        trace = fixture()
+        trace["now_ms"] = 300
+        self.assertEqual(evaluate_fixture(trace)["open_attempts"], 0)
+        for start, now in ((2001, 2060), (2100, 2250), (2151, 2201)):
+            trace = fixture()
+            second = copy.deepcopy(trace["events"][1])
+            second.update(proof=proof(SPRINGBOARD, 200, start, 5, "read_only"), now_ms=now)
+            trace["events"].insert(2, second)
+            with self.subTest(start=start, now=now):
+                result = evaluate_fixture(trace)
+                self.assertEqual(result["outcome"], "unproved")
+                self.assertEqual(result["return_attempts"], 0)
+        trace = fixture()
+        trace["events"][1]["now_ms"] = 2350
+        self.assertEqual(evaluate_fixture(trace)["return_attempts"], 0)
+
+    def test_second_fresh_read_can_resolve_the_surface(self):
+        trace = fixture()
+        second = copy.deepcopy(trace["events"][1])
+        trace["events"][1]["semantics"] = semantics("home")
+        second.update(proof=proof(SPRINGBOARD, 200, 2210, 3, "read_only"), now_ms=2270)
+        trace["events"][2]["proof"]["revision"] = 4
+        trace["events"][3]["proof"]["revision"] = 5
+        trace["events"].insert(2, second)
+        result = evaluate_fixture(trace)
+        self.assertEqual(result["observations"], 2)
+        self.assertEqual(result["outcome"], "returned")
+
+    def test_return_requires_the_observed_surface_and_two_typed_frames(self):
+        for first, second in (("switcher", "home"), ("home", "switcher")):
+            trace = fixture()
+            trace["events"][1]["semantics"] = semantics(first)
+            trace["events"][2]["semantics"] = semantics(second)
+            self.assertEqual(evaluate_fixture(trace)["return_attempts"], 0)
+        for index in (1, 2, 3):
+            for field, value in (("home_grids", False), ("switcher_containers", True),
+                                 ("card_count", 2.0)):
+                trace = fixture()
+                trace["events"][index]["semantics"]["after"][field] = value
+                with self.subTest(index=index, field=field):
+                    self.assertEqual(evaluate_fixture(trace)["outcome"], "unproved")
 
 
 if __name__ == "__main__":

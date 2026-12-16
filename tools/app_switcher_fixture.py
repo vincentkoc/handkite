@@ -98,11 +98,13 @@ def _gesture(value, viewport):
 def _surface(value, proof):
     _object(value, ("template", "before", "after"))
     _need(value["template"] == VERSION, "template_unqualified")
+    # True == 1 and 0.0 == 0 in Python. Both frames need their own type check.
+    counts = ("switcher_containers", "home_grids", "card_count")
+    for frame in (value["before"], value["after"]):
+        _object(frame, ("kind", *counts))
+        _need(all(_integer(frame[k]) for k in counts), "surface_unknown")
     _need(value["before"] == value["after"], "surface_pair_changed")
     frame = value["before"]
-    _object(frame, ("kind", "switcher_containers", "home_grids", "card_count"))
-    _need(all(_integer(frame[k]) for k in ("switcher_containers", "home_grids", "card_count")),
-          "surface_unknown")
     kind = frame["kind"]
     if kind == "switcher":
         _need(proof["app"] == SPRINGBOARD and frame["switcher_containers"] == 1
@@ -143,7 +145,7 @@ def evaluate_fixture(trace):
         _gesture(trace["gesture"], original["viewport"])
         _need(type(trace["events"]) is list and len(trace["events"]) <= 6, "trace_unbounded")
         opened = returned = None
-        current = None
+        current = observed_at = None
         destination_seen = False
         seen_revisions = {original["revision"]}
         for event in trace["events"]:
@@ -154,6 +156,7 @@ def evaluate_fixture(trace):
                 _object(event, ("kind", "proof", "now_ms", "gesture", "ack"))
                 _need(result["open_attempts"] == 0, "opening_replay_forbidden")
                 _proof(event["proof"], event["now_ms"])
+                _need(event["now_ms"] >= trace["now_ms"], "opening_time_unknown")
                 _same_context(event["proof"], original)
                 _need(event["proof"]["authority"] == "full"
                       and event["proof"]["revision"] == original["revision"]
@@ -168,7 +171,8 @@ def evaluate_fixture(trace):
                 _object(event, ("kind", "proof", "now_ms", "semantics"))
                 _need(opened is not None and returned is None and result["observations"] < 2,
                       "observation_order_unproved")
-                _proof(event["proof"], event["now_ms"], after=opened)
+                _proof(event["proof"], event["now_ms"],
+                       after=opened if observed_at is None else observed_at)
                 _need(event["proof"]["binding"] == original["binding"]
                       and event["proof"]["viewport"] == original["viewport"], "binding_changed")
                 _need(event["proof"]["revision"] not in seen_revisions, "observation_revision_reused")
@@ -177,6 +181,7 @@ def evaluate_fixture(trace):
                     _same_context(event["proof"], original)
                 result["observations"] += 1
                 current = event["proof"]
+                observed_at = event["now_ms"]
                 seen_revisions.add(current["revision"])
                 result["outcome"] = "observed" if result["surface"] == "switcher" else "not_observed"
             elif kind == "return_attempt":
@@ -184,9 +189,9 @@ def evaluate_fixture(trace):
                 _need(result["return_attempts"] == 0, "return_replay_forbidden")
                 _need(current is not None and result["surface"] in ("switcher", "home"),
                       "return_source_unproved")
-                _proof(event["proof"], event["now_ms"], after=current["window"][1])
+                _proof(event["proof"], event["now_ms"], after=observed_at)
                 _same_context(event["proof"], current)
-                _need(_surface(event["semantics"], event["proof"]) in ("switcher", "home"),
+                _need(_surface(event["semantics"], event["proof"]) == result["surface"],
                       "return_source_unproved")
                 _need(event["proof"]["authority"] == "navigation"
                       and event["proof"]["revision"] not in seen_revisions
