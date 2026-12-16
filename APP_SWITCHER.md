@@ -92,10 +92,15 @@ targets or reuse navigation-only revisions for coordinate or text input.
 [`tools/app_switcher_fixture.py`](tools/app_switcher_fixture.py) is a pure reducer
 over versioned synthetic traces. It imports no driver and accepts no transport
 or dispatch callback. Its counters are simulated attempts, not device calls.
-`synthetic-app-switcher-v1`, the paired container counts, and
+`synthetic-app-switcher-v2`, the paired container counts, and
 `hypothetically_qualified_pr40` are **test inputs, not a public metadata schema,
 live iOS selectors, or a qualification override**. Nothing in production consumes
 the result. No real response can obtain authority by supplying these fields.
+
+Version 2 requires a synthetic control lease for a return attempt. It must
+match the device, owner, session and runner, start after the last surface
+observation and remain active at dispatch. The simulated lease follows the
+controller's 300-second maximum. The fixture contains no real lease token.
 
 The hypothetical positive case establishes proof ordering only. A real producer
 must derive every fact from its own guarded source/native/image evidence; a

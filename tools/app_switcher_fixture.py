@@ -1,4 +1,4 @@
-"""Synthetic App Switcher contract v1. Not an iOS classifier or input API.
+"""Synthetic App Switcher contract v2 for offline fixtures.
 
 This pure reducer models proposed proof ordering. It has no driver, transport,
 native query, action handles or dispatch callback. Its positive surface template
@@ -8,7 +8,7 @@ import math
 
 
 SPRINGBOARD = "com.apple.springboard"
-VERSION = "synthetic-app-switcher-v1"
+VERSION = "synthetic-app-switcher-v2"
 
 
 class _Refused(Exception):
@@ -76,6 +76,16 @@ def _same_context(value, prior):
     _need(value["viewport"] == prior["viewport"], "display_changed")
     _need((value["app"], value["native_pid"]) == (prior["app"], prior["native_pid"]),
           "app_replaced")
+
+
+def _return_lease(lease, binding, observed_at, now):
+    # Model the controller's owner and 300-second TTL checks without any token.
+    _object(lease, ("binding", "active", "acquired_ms", "expires_ms"))
+    start, end = lease["acquired_ms"], lease["expires_ms"]
+    _need(lease["binding"] == binding and lease["active"] is True
+          and _integer(start) and _integer(end)
+          and observed_at < start <= now < end and end - start <= 300_000,
+          "return_lease_unproved")
 
 
 def _gesture(value, viewport):
@@ -187,7 +197,7 @@ def evaluate_fixture(trace):
                 seen_revisions.add(current["revision"])
                 result["outcome"] = "observed" if result["surface"] == "switcher" else "not_observed"
             elif kind == "return_attempt":
-                _object(event, ("kind", "proof", "now_ms", "destination", "semantics", "ack"))
+                _object(event, ("kind", "proof", "now_ms", "lease", "destination", "semantics", "ack"))
                 _need(result["return_attempts"] == 0, "return_replay_forbidden")
                 _need(current is not None and result["surface"] in ("switcher", "home"),
                       "return_source_unproved")
@@ -198,6 +208,7 @@ def evaluate_fixture(trace):
                 _need(event["proof"]["authority"] == "navigation"
                       and event["proof"]["revision"] not in seen_revisions
                       and event["destination"] == original["app"], "return_authority_unproved")
+                _return_lease(event["lease"], original["binding"], observed_at, event["now_ms"])
                 result["return_attempts"] = 1
                 seen_revisions.add(event["proof"]["revision"])
                 _ack(event["ack"], "launch_app", "return-1")

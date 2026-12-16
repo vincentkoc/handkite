@@ -40,6 +40,8 @@ def fixture():
                 {"kind": "surface", "proof": proof(SPRINGBOARD, 200, 2100, 2, "read_only"),
                  "now_ms": 2200, "semantics": semantics("switcher")},
                 {"kind": "return_attempt", "proof": proof(SPRINGBOARD, 200, 2300, 3, "navigation"),
+                 "lease": {"binding": proof()["binding"], "active": True,
+                           "acquired_ms": 2280, "expires_ms": 5280},
                  "now_ms": 2400, "destination": APP, "semantics": semantics("switcher"),
                  "ack": ack("launch_app", "return-1", 2500)},
                 {"kind": "destination", "proof": proof(APP, 100, 2600, 4, "read_only"),
@@ -58,7 +60,7 @@ class SwitcherFixtureTests(unittest.TestCase):
         self.assertNotIn("target", result)
 
     def test_unqualified_primitive_version_or_caller_extension_never_opens(self):
-        for field, value in (("primitive", "pr40_live_unqualified"), ("version", "v2"),
+        for field, value in (("primitive", "pr40_live_unqualified"), ("version", "synthetic-app-switcher-v1"),
                              ("complete", True)):
             trace = fixture();trace[field] = value
             self.assertEqual(evaluate_fixture(trace)["open_attempts"], 0)
@@ -141,6 +143,31 @@ class SwitcherFixtureTests(unittest.TestCase):
         for field, value in (("revision", 2), ("authority", "read_only"), ("window", [2000, 2400])):
             trace = fixture();trace["events"][2]["proof"][field] = value
             self.assertEqual(evaluate_fixture(trace)["return_attempts"], 0)
+
+    def test_return_requires_a_fresh_live_lease_before_consumption(self):
+        trace = fixture()
+        trace["events"][2].pop("lease", None)
+        result = evaluate_fixture(trace)
+        self.assertEqual(result["return_attempts"], 0)
+        self.assertEqual(result["outcome"], "unproved")
+        for field, value in (("active", False), ("active", 1), ("acquired_ms", 2200),
+                             ("acquired_ms", 2401), ("expires_ms", 2400),
+                             ("expires_ms", True), ("expires_ms", 302281)):
+            trace = fixture()
+            trace["events"][2]["lease"][field] = value
+            with self.subTest(field=field, value=value):
+                result = evaluate_fixture(trace)
+                self.assertEqual(result["reason"], "return_lease_unproved")
+                self.assertEqual(result["return_attempts"], 0)
+        for field in ("device", "session", "owner", "runner"):
+            trace = fixture()
+            trace["events"][2]["lease"]["binding"][field] = "replacement"
+            result = evaluate_fixture(trace)
+            self.assertEqual(result["reason"], "return_lease_unproved")
+            self.assertEqual(result["return_attempts"], 0)
+        trace = fixture()
+        trace["events"][2]["lease"].update(acquired_ms=2400, expires_ms=302400)
+        self.assertEqual(evaluate_fixture(trace)["outcome"], "returned")
 
     def test_global_exclusions_native_lock_cache_and_frame_uncertainty_refuse(self):
         for index in (0, 1, 2, 3):
@@ -239,6 +266,8 @@ class SwitcherFixtureTests(unittest.TestCase):
         result = evaluate_fixture(trace)
         self.assertEqual(result["observations"], 2)
         self.assertEqual(result["outcome"], "returned")
+        trace["events"][3]["lease"]["acquired_ms"] = 2250
+        self.assertEqual(evaluate_fixture(trace)["return_attempts"], 0)
 
     def test_return_requires_the_observed_surface_and_two_typed_frames(self):
         for first, second in (("switcher", "home"), ("home", "switcher")):
