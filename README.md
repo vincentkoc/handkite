@@ -656,9 +656,10 @@ be merged with disjoint passing cases from the same service generation.
 Use `benchmark_mcp.py reference complete.json --output reference.json` to retain
 only a complete run's metrics, source hashes and plan identity for later
 `compare` calls. This omits process IDs, individual calls and sample context;
-it rejects failed, incomplete and calibration runs. Keep the capture policy
-the same for a like-for-like regression gate; comparison output names both
-policies when they differ.
+it rejects failed, incomplete and calibration runs. Compare runs with the
+same capture policy. The gate rejects mixed policies and checks each selected
+summary against its recorded samples when they are available. A full-tree
+observation stays paired even in an image-only campaign.
 
 The first complete real-device reference is
 [`reference.json`](tools/benchmarks/reference.json): twenty

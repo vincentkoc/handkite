@@ -201,10 +201,20 @@ class BenchmarkTests(unittest.TestCase):
         remaining["selected_cases"] = [case for case in CASES if case not in ("tap", "type")]
         remaining["samples"] = [dict(rows[0], case=case, ordinal=n)
                                 for case in remaining["selected_cases"] for n in range(1, 21)]
+        for row in remaining["samples"]:
+            if row["case"] == "observe_tree":
+                row["capture_kind"] = "paired"
+                del row["fixture_verification_ms"]
         remaining["summary"] = summarize(remaining["samples"])
         merged = merge_reports([(extracted, "e" * 64), (remaining, "f" * 64)])
         self.assertEqual(merged["cohorts"][0]["extraction"], extracted["extraction"])
         self.assertEqual(compare(merged, merged), [])
+        wrong_kind = copy.deepcopy(remaining)
+        tree_sample = next(row for row in wrong_kind["samples"] if row["case"] == "observe_tree")
+        tree_sample.update(capture_kind="image_only", fixture_verification_ms=1)
+        wrong_kind["summary"] = summarize(wrong_kind["samples"])
+        with self.assertRaisesRegex(BenchError, "incomplete_cohort"):
+            merge_reports([(extracted, "e" * 64), (wrong_kind, "f" * 64)])
 
     def test_terminal_disconnect_keeps_completed_sample_stages_without_passing_campaign(self):
         names = ("service_request", "service_serialization", "service_write", "controller_dispatch",
@@ -633,6 +643,14 @@ class BenchmarkTests(unittest.TestCase):
             for key in ("completed", "infrastructure_stops", "input_failures"):
                 summary.pop(key)
         self.assertEqual(compare(reference, report, ["type"]), [])
+        for field, value in (("attempts", 21), ("completed", 19),
+                             ("p50", True), ("p95", 1), ("p95", float("inf"))):
+            invalid = copy.deepcopy(reference)
+            summary = invalid["summary"]["type"]
+            target = summary["client_ms"] if field in ("p50", "p95") else summary
+            target[field] = value
+            with self.subTest(field=field, value=value):
+                self.assertEqual(compare(invalid, report, ["type"]), ["type:correctness_or_sample_count"])
         reference.pop("reference_source_sha256")
         self.assertEqual(compare(reference, report, ["type"]), ["type:correctness_or_sample_count"])
 
@@ -936,6 +954,32 @@ for line in sys.stdin:
         after["trace_valid"] = False
         with self.assertRaises(BenchError):
             compare(before, after)
+
+    def test_comparison_requires_matched_measurements_and_consistent_percentiles(self):
+        rows = [{"case": "swipe", "outcome": "pass", "elapsed_ms": 100,
+                 "capture_kind": "paired", "cleanup_ms": 1, "trace_valid": True}
+                for _ in range(20)]
+        report = {"version": 1, "plan_sha256": "same", "trace_valid": True,
+                  "failure": None, "samples": rows, "summary": summarize(rows)}
+        self.assertEqual(compare(report, dict(report, capture_mode="paired"), ["swipe"]), [])
+        for mode in ("image_only", "unknown"):
+            with self.subTest(mode=mode), self.assertRaisesRegex(BenchError, "capture_mode"):
+                compare(report, dict(report, capture_mode=mode), ["swipe"])
+        for field, value in (("calibration", True), ("trace_error", "missing_trace")):
+            with self.subTest(field=field), self.assertRaisesRegex(BenchError, "incomplete_benchmark"):
+                compare(report, dict(report, **{field: value}), ["swipe"])
+        for field, value in (("elapsed_ms", 4000), ("capture_kind", "image_only")):
+            changed = copy.deepcopy(report)
+            for row in changed["samples"][-2:]:
+                row[field] = value
+                if field == "capture_kind":
+                    row["fixture_verification_ms"] = 10
+            if field == "capture_kind":
+                changed["summary"] = summarize(changed["samples"])
+            for left, right in ((report, changed), (changed, report)):
+                with self.subTest(field=field):
+                    self.assertEqual(compare(left, right, ["swipe"]),
+                                     ["swipe:correctness_or_sample_count"])
 
     def test_selected_comparison_keeps_full_gate_and_sample_requirements(self):
         samples = [{"case": case, "outcome": "pass", "elapsed_ms": 100, "cleanup_ms": 1, "trace_valid": True}

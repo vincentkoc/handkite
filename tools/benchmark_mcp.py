@@ -459,11 +459,19 @@ def summarize(samples):
 
 
 def qualified_summary(row, legacy=False):
-    completed = row.get("passed", 0) if legacy else row.get("completed", 0)
-    return (completed >= 20 and row.get("passed") == completed
-            and row.get("attempts", 0) >= completed and row.get("failures") == 0
+    completed = row.get("completed", row.get("passed") if legacy else None)
+    metrics = row.get("client_ms")
+    return (type(completed) is int and completed >= 20 and row.get("passed") == completed
+            and row.get("attempts") == completed and row.get("failures") == 0
             and row.get("infrastructure_stops", 0) == 0 and row.get("input_failures", 0) == 0
-            and (row.get("client_ms") or {}).get("n") == completed)
+            and isinstance(metrics, dict) and metrics.get("n") == completed
+            and all(type(metrics.get(p)) in (int, float) and math.isfinite(metrics[p])
+                    for p in ("p50", "p95"))
+            and 0 <= metrics["p50"] <= metrics["p95"])
+
+
+def expected_capture(mode, case):
+    return "paired" if case == "observe_tree" else mode
 
 
 def qualified_case(report, case):
@@ -473,16 +481,21 @@ def qualified_case(report, case):
     if "samples" not in report:
         return True
     rows = [row for row in report["samples"] if row.get("case") == case]
-    return (all(completed_trial(row) for row in rows)
-            and sum(not row.get("warmup") for row in rows) == report["summary"][case]["completed"])
+    kind = expected_capture(report.get("capture_mode", "paired"), case)
+    return (all(completed_trial(row) and row.get("capture_kind", "paired") == kind for row in rows)
+            and summarize(rows)[case] == report["summary"][case])
 
 
 def compare(before, after, selected=None):
-    require(before.get("version") == after.get("version") == 1
-            and before.get("trace_valid") is True and after.get("trace_valid") is True
-            and before.get("failure") is None and after.get("failure") is None,
-            "incomplete_benchmark")
-    require(before.get("plan_sha256") == after.get("plan_sha256"), "different_plans")
+    for report in (before, after):
+        require(report.get("version") == 1 and report.get("trace_valid") is True
+                and report.get("failure") is None and report.get("trace_error") is None
+                and report.get("calibration", False) is False, "incomplete_benchmark")
+        require(report.get("capture_mode", "paired") in ("paired", "image_only"), "invalid_capture_mode")
+    require(before.get("plan_sha256") and before.get("plan_sha256") == after.get("plan_sha256"),
+            "different_plans")
+    require(before.get("capture_mode", "paired") == after.get("capture_mode", "paired"),
+            "different_capture_modes")
     selected = CASES if selected is None else selected
     require(bool(selected) and len(selected) == len(set(selected))
             and set(selected) <= set(CASES), "invalid_selected_cases")
@@ -505,6 +518,7 @@ def merge_reports(parts):
     identity_keys = ("plan_sha256", "service_build", "client_build", "service_pid")
     identity = {key: parts[0][0][key] for key in identity_keys}
     capture_mode = parts[0][0].get("capture_mode", "paired")
+    require(capture_mode in ("paired", "image_only"), "invalid_capture_mode")
     seen, samples, cohorts = set(), [], []
     for report, digest in parts:
         require(report.get("version") == 1 and report.get("trace_valid") is True
@@ -517,7 +531,9 @@ def merge_reports(parts):
         require(bool(selected) and len(selected) == len(set(selected))
                 and set(selected) <= set(CASES) and not seen.intersection(selected), "overlapping_cohorts")
         rows = report["samples"]
-        require(all(row["case"] in selected and completed_trial(row) for row in rows), "incomplete_cohort")
+        require(all(row["case"] in selected and completed_trial(row)
+                    and row.get("capture_kind", "paired") == expected_capture(capture_mode, row["case"])
+                    for row in rows), "incomplete_cohort")
         summary = summarize(rows)
         require(summary == report["summary"], "inconsistent_summary")
         require(all(qualified_summary(summary[case])
@@ -577,7 +593,7 @@ def extract_report(report, digest, selected):
         require(len(measured) >= 20 and all(type(n) is int for n in ordinals)
                 and sorted(ordinals) == list(range(1, len(measured) + 1)), "incomplete_cohort")
         for row in case_rows:
-            kind = "image_only" if mode == "image_only" and case != "observe_tree" else "paired"
+            kind = expected_capture(mode, case)
             durations = [row.get("cleanup_ms")]
             if kind == "image_only":
                 durations.append(row.get("fixture_verification_ms"))
