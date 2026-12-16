@@ -6,6 +6,33 @@ guarantee for other devices, iOS releases or host configurations. The detailed
 dated run logs, per-run report digests and device evidence are retained privately
 and are not part of this repository.
 
+## Offline checks before a USB run
+
+Run these commands from the repository root on macOS. The Python tests use
+synthetic responses and temporary files. They do not need a connected phone,
+a running service or a signing identity.
+
+```sh
+python3 -B tools/check_source_text.py
+cargo fmt --all -- --check
+PYTHONPATH=tools:tools/wda python3 -B -m unittest \
+  test_release_guide test_check_source_text test_build test_verify test_gui_report \
+  test_startup_process_admission test_handkitectl test_mcp_observation \
+  test_supervised_device.BrokerTests test_supervised_device.PureTests \
+  test_benchmark_mcp test_text_matrix test_scroll_image test_openclaw_scope_fixture \
+  test_notes_delete_proof test_app_switcher_fixture
+```
+
+The broker cases above use the real filesystem policy. They exercise unsafe
+paths without adding ACL entries. The [full broker suite](RELEASE.md#pin-unlock)
+also tests an ACL grant on a temporary fixture. A grant on a parent directory
+can make a positive installer fixture fail before selection begins. Check the
+checkout and its ancestors when diagnosing a failure at fixture creation.
+
+These checks cover the host tools and their test data. The Rust binaries
+still need a frozen build and native tests. Only a separate device run can
+establish startup, gesture effects, recovery and latency for those binaries.
+
 ## Method
 
 - **Setup.** One dedicated test iPhone connected over USB to the Mac that runs
