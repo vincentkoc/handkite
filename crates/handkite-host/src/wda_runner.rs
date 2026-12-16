@@ -417,10 +417,19 @@ impl OwnedWdaRunner {
             profile: None,
             ready_deadline: deadline,
         };
-        match runner.wait_ready(receiver, probe, deadline).await {
+        // Snapshot the reason at expiry. Emit the terminal record after the
+        // listener's shutdown so an admitted progress line can't overtake it.
+        let mut diagnostic = Vec::new();
+        match runner
+            .wait_ready(receiver, probe, deadline, &mut diagnostic)
+            .await
+        {
             Ok(deadline) => runner.ready_deadline = deadline,
             Err(error) => {
                 let _ = runner.abort_and_join().await;
+                if !diagnostic.is_empty() {
+                    let _ = std::io::Write::write_all(&mut std::io::stderr(), &diagnostic);
+                }
                 return Err(error);
             }
         }
@@ -432,6 +441,7 @@ impl OwnedWdaRunner {
         phase: watch::Receiver<PlanState>,
         mut probe: P,
         deadline: Instant,
+        diagnostic: &mut Vec<u8>,
     ) -> Result<Instant, RunnerError>
     where
         P: FnMut() -> PF,
@@ -464,7 +474,7 @@ impl OwnedWdaRunner {
                 self.task.take();
                 return Err(startup_exit_with_state(result, *phase.borrow()));
             }
-            error = wait_startup_deadline(phase.clone(), deadline) => return Err(error),
+            error = wait_startup_deadline(phase.clone(), deadline, diagnostic) => return Err(error),
             result = self.task.as_mut().expect("owned task") => {
                 self.task.take();
                 return Err(startup_exit_with_state(result, *phase.borrow()));
@@ -478,7 +488,7 @@ impl OwnedWdaRunner {
         let deadline = effective_startup_deadline(*phase.borrow(), deadline);
         if Instant::now() >= deadline {
             let state = *phase.borrow();
-            return Err(startup_timeout_error(state, std::io::stderr()));
+            return Err(startup_timeout_error(state, diagnostic));
         }
         if let Some(error) = phase.borrow().failure {
             return Err(error);
@@ -706,6 +716,7 @@ fn effective_startup_deadline(state: PlanState, initial: Instant) -> Instant {
 async fn wait_startup_deadline(
     mut phase: watch::Receiver<PlanState>,
     initial: Instant,
+    diagnostic: &mut Vec<u8>,
 ) -> RunnerError {
     loop {
         let deadline = {
@@ -714,7 +725,7 @@ async fn wait_startup_deadline(
             if Instant::now() >= deadline {
                 let snapshot = *state;
                 drop(state);
-                return startup_timeout_error(snapshot, std::io::stderr());
+                return startup_timeout_error(snapshot, diagnostic);
             }
             deadline
         };
@@ -818,14 +829,16 @@ impl XCUITestListener for PlanListener {
     }
 
     async fn test_runner_ready_with_capabilities(&mut self) -> Result<(), IdeviceError> {
-        self.record_callback(|seen| seen.runner_ready = true);
-        eprintln!("handkited: runner_startup_stage=runner_ready");
+        if self.record_callback(|seen| seen.runner_ready = true) {
+            eprintln!("handkited: runner_startup_stage=runner_ready");
+        }
         Ok(())
     }
 
     async fn did_begin_initializing_for_ui_testing(&mut self) -> Result<(), IdeviceError> {
-        self.record_callback(|seen| seen.ui_initializing = true);
-        eprintln!("handkited: runner_startup_stage=ui_initializing");
+        if self.record_callback(|seen| seen.ui_initializing = true) {
+            eprintln!("handkited: runner_startup_stage=ui_initializing");
+        }
         Ok(())
     }
 
@@ -851,16 +864,18 @@ impl XCUITestListener for PlanListener {
             message.contains("entering wait loop") && message.contains("enabling automation mode");
         let done = message.contains("cleaning up enabling automation mode");
         if waiting || done {
+            let mut opened = false;
             let changed = self.phase.send_if_modified(|state| {
                 if state.failure.is_some() || state.phase == PlanPhase::Finished {
                     return false;
                 }
                 let next = !done;
                 let now = Instant::now();
-                if next
-                    && state.authorization_deadline.is_none()
-                    && (state.phase != PlanPhase::Starting
-                        || now >= self.initial_deadline)
+                if (state.phase == PlanPhase::Starting
+                    && now >= effective_startup_deadline(*state, self.initial_deadline))
+                    || (next
+                        && state.authorization_deadline.is_none()
+                        && state.phase != PlanPhase::Starting)
                 {
                     return false;
                 }
@@ -868,13 +883,16 @@ impl XCUITestListener for PlanListener {
                 state.automation_waiting = next;
                 if next && state.authorization_deadline.is_none() {
                     state.authorization_deadline = Some(now + AUTHORIZATION_WINDOW);
-                    eprintln!(
-                        "handkited: runner_startup_stage=authorization_required owner_window_seconds={}",
-                        AUTHORIZATION_WINDOW.as_secs()
-                    );
+                    opened = true;
                 }
                 changed
             });
+            if opened {
+                eprintln!(
+                    "handkited: runner_startup_stage=authorization_required owner_window_seconds={}",
+                    AUTHORIZATION_WINDOW.as_secs()
+                );
+            }
             if changed {
                 let stage = if done {
                     "automation_finished"
@@ -889,7 +907,7 @@ impl XCUITestListener for PlanListener {
 
     async fn did_begin_executing_test_plan(&mut self) -> Result<(), IdeviceError> {
         self.phase.send_if_modified(|state| {
-            if state.phase == PlanPhase::Starting && state.failure.is_none() {
+            if self.startup_open(*state) {
                 state.phase = PlanPhase::Running;
                 true
             } else {
@@ -936,14 +954,24 @@ impl XCUITestListener for PlanListener {
 }
 
 impl PlanListener {
-    fn record_callback(&self, record: impl FnOnce(&mut StartupCallbacks)) {
+    // A callback can run after expiry but before the timeout waiter takes its snapshot.
+    fn startup_open(&self, state: PlanState) -> bool {
+        state.phase == PlanPhase::Starting
+            && state.failure.is_none()
+            && Instant::now() < effective_startup_deadline(state, self.initial_deadline)
+    }
+
+    fn record_callback(&self, record: impl FnOnce(&mut StartupCallbacks)) -> bool {
+        let mut accepted = false;
         self.phase.send_if_modified(|state| {
-            if state.phase == PlanPhase::Starting && state.failure.is_none() {
+            if self.startup_open(*state) {
                 record(&mut state.callbacks);
+                accepted = true;
             }
             // Silent update: diagnostic evidence must never wake readiness waiters.
             false
         });
+        accepted
     }
 
     fn fail(&self, error: RunnerError) {

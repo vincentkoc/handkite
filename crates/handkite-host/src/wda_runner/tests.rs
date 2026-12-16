@@ -485,6 +485,88 @@ async fn plan_start_diagnostic_tracks_callbacks_without_signalling_readiness() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn plan_start_diagnostic_ignores_progress_at_or_after_expiry() {
+    for late in [Duration::ZERO, Duration::from_millis(1)] {
+        let (phase, receiver) = watch::channel(PlanState::starting());
+        let initial_deadline = deadline();
+        let mut listener = PlanListener {
+            phase,
+            initial_deadline,
+        };
+        tokio::time::advance(initial_deadline - Instant::now() + late).await;
+        // Deliver progress before polling the timeout future.
+        listener.test_bundle_ready().await.unwrap();
+        listener
+            .test_runner_ready_with_capabilities()
+            .await
+            .unwrap();
+        listener
+            .did_begin_initializing_for_ui_testing()
+            .await
+            .unwrap();
+        listener.did_begin_executing_test_plan().await.unwrap();
+        assert!(!receiver.has_changed().unwrap());
+        let mut output = Vec::new();
+        assert_eq!(
+            wait_startup_deadline(receiver, initial_deadline, &mut output).await,
+            RunnerError::PlanStartUnproven
+        );
+        assert_eq!(output, b"handkited: runner_startup_stage=plan_start_unproven bundle_ready=false runner_ready=false ui_initializing=false\n");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn plan_start_diagnostic_honors_only_the_original_authorization_extension() {
+    for completed in [false, true] {
+        let (phase, receiver) = watch::channel(PlanState::starting());
+        let initial_deadline = deadline();
+        let mut listener = PlanListener {
+            phase,
+            initial_deadline,
+        };
+        let expires = Instant::now() + AUTHORIZATION_WINDOW;
+        listener
+            .log_debug_message("entering wait loop for enabling automation mode")
+            .await
+            .unwrap();
+        tokio::time::advance(initial_deadline - Instant::now()).await;
+        listener.test_bundle_ready().await.unwrap();
+        if completed {
+            listener
+                .log_debug_message("cleaning up enabling automation mode")
+                .await
+                .unwrap();
+        }
+        let before = *receiver.borrow();
+        assert!(before.callbacks.bundle_ready);
+        assert_eq!(before.authorization_deadline, Some(expires));
+        tokio::time::advance(expires - Instant::now()).await;
+        listener
+            .test_runner_ready_with_capabilities()
+            .await
+            .unwrap();
+        listener
+            .log_debug_message(if completed {
+                "entering wait loop for enabling automation mode"
+            } else {
+                "cleaning up enabling automation mode"
+            })
+            .await
+            .unwrap();
+        listener.did_begin_executing_test_plan().await.unwrap();
+        assert!(*receiver.borrow() == before);
+        assert_eq!(
+            startup_timeout_error(*receiver.borrow(), std::io::sink()),
+            if completed {
+                RunnerError::PlanStartUnproven
+            } else {
+                RunnerError::AuthorizationRequired
+            }
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn plan_start_diagnostic_preserves_other_startup_outcomes() {
     let (phase, receiver) = watch::channel(PlanState::starting());
     let mut listener = PlanListener {
