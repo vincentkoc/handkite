@@ -587,8 +587,25 @@ pub(super) async fn screenshot(wda: &impl WdaRequest) -> Result<ScreenImage, Ada
 #[derive(Debug)]
 enum CaptureFailure {
     HomeScreen,
+    Check(&'static str),
     Adapter,
 }
+
+impl CaptureFailure {
+    fn report(
+        self,
+        stage: &mut AdapterDiagnostic,
+        outcome: &mut impl FnMut(&'static str, bool),
+    ) -> AdapterError {
+        match self {
+            Self::HomeScreen => *stage = AdapterDiagnostic::TargetHome,
+            Self::Check(check) => outcome(check, false),
+            Self::Adapter => {}
+        }
+        AdapterError
+    }
+}
+
 impl From<AdapterError> for CaptureFailure {
     fn from(_: AdapterError) -> Self {
         Self::Adapter
@@ -634,7 +651,9 @@ async fn capture_plan(
 ) -> Result<CapturePlan, CaptureFailure> {
     let started = Instant::now();
     let started_unix_ms = unix_ms()?;
-    let display_id = super::display::selection(wda, session).await?;
+    let display_id = super::display::selection(wda, session)
+        .await
+        .map_err(|_| CaptureFailure::Check("target_capture_display_before"))?;
     let app = value(
         wda,
         session,
@@ -642,18 +661,23 @@ async fn capture_plan(
         &format!("/session/{session}/wda/activeAppInfo"),
         b"",
     )
-    .await?["bundleId"]
+    .await
+    .map_err(|_| CaptureFailure::Check("target_capture_foreground"))?["bundleId"]
         .as_str()
         .filter(|app| !app.is_empty())
-        .ok_or(AdapterError)?
+        .ok_or(CaptureFailure::Check("target_capture_foreground"))?
         .to_owned();
     if app == "com.apple.springboard" {
         return Err(CaptureFailure::HomeScreen);
     }
-    app_matches(wda, session, &app).await?;
+    app_matches(wda, session, &app)
+        .await
+        .map_err(|_| CaptureFailure::Check("target_capture_app_lock_before"))?;
     let mut before = {
         let _span = crate::timing::Span::new("target_image_before");
-        screenshot(wda).await?
+        screenshot(wda)
+            .await
+            .map_err(|_| CaptureFailure::Check("target_capture_image_before"))?
     };
     let now_ms = unix_ms()?;
     let reused = cached.filter(|cache| {
@@ -670,9 +694,15 @@ async fn capture_plan(
         } else {
             None
         };
-        let after = screenshot(wda).await?;
-        app_matches(wda, session, &app).await?;
-        super::display::verify_selection(wda, session, display_id).await?;
+        let after = screenshot(wda)
+            .await
+            .map_err(|_| CaptureFailure::Check("target_capture_image_after"))?;
+        app_matches(wda, session, &app)
+            .await
+            .map_err(|_| CaptureFailure::Check("target_capture_app_lock_after"))?;
+        super::display::verify_selection(wda, session, display_id)
+            .await
+            .map_err(|_| CaptureFailure::Check("target_capture_display_after"))?;
         if before.bytes == after.bytes && cache.evidence.actionable()? {
             crate::timing::outcome("target_snapshot_reuse", true);
             return Ok(CapturePlan::Snapshot(Captured {
@@ -741,26 +771,44 @@ async fn captured_fresh(
         super::display::screen_scale(wda, display_id),
         value(wda, session, "GET", &window_path, b"")
     );
-    let (xml, items, screen, window) = (xml?, items?, screen?, window?);
+    // Report the first failed check in validation order after all reads drain.
+    let xml = xml.map_err(|_| CaptureFailure::Check("target_capture_source"))?;
+    let items = items.map_err(|_| CaptureFailure::Check("target_capture_inventory"))?;
+    let scale = screen.map_err(|_| CaptureFailure::Check("target_capture_scale"))?;
+    let window = window.map_err(|_| CaptureFailure::Check("target_capture_window"))?;
     let focused = if capture_focus {
         active(wda, session).await.ok()
     } else {
         None
     };
-    let after = screenshot(wda).await?;
-    let viewport = super::targets_pixels::viewport(&xml)?;
-    let scale = screen;
+    let after = screenshot(wda)
+        .await
+        .map_err(|_| CaptureFailure::Check("target_capture_image_after"))?;
+    let viewport = super::targets_pixels::viewport(&xml)
+        .map_err(|_| CaptureFailure::Check("target_capture_viewport"))?;
     let window = [
-        window["width"].as_f64().ok_or(AdapterError)?,
-        window["height"].as_f64().ok_or(AdapterError)?,
+        window["width"]
+            .as_f64()
+            .ok_or(CaptureFailure::Check("target_capture_window"))?,
+        window["height"]
+            .as_f64()
+            .ok_or(CaptureFailure::Check("target_capture_window"))?,
     ];
-    super::targets_pixels::Pixels::decode(&before.bytes)?
-        .validate_mapping(viewport, scale, window)?;
-    super::targets_pixels::Pixels::decode(&after.bytes)?
-        .validate_mapping(viewport, scale, window)?;
+    super::targets_pixels::Pixels::decode(&before.bytes)
+        .map_err(|_| CaptureFailure::Check("target_capture_decode_before"))?
+        .validate_mapping(viewport, scale, window)
+        .map_err(|_| CaptureFailure::Check("target_capture_mapping_before"))?;
+    super::targets_pixels::Pixels::decode(&after.bytes)
+        .map_err(|_| CaptureFailure::Check("target_capture_decode_after"))?
+        .validate_mapping(viewport, scale, window)
+        .map_err(|_| CaptureFailure::Check("target_capture_mapping_after"))?;
 
-    app_matches(wda, session, &app).await?;
-    super::display::verify_selection(wda, session, display_id).await?;
+    app_matches(wda, session, &app)
+        .await
+        .map_err(|_| CaptureFailure::Check("target_capture_app_lock_after"))?;
+    super::display::verify_selection(wda, session, display_id)
+        .await
+        .map_err(|_| CaptureFailure::Check("target_capture_display_after"))?;
     Ok(Captured {
         xml,
         items,
@@ -1144,6 +1192,24 @@ pub(super) async fn capture_with_native<T>(
 async fn projected_targets(
     wda: &impl WdaRequest,
     key: &cache::Key,
+    cached: Option<&Snapshot>,
+    augment: impl FnMut(
+        &str,
+        &str,
+        &ScreenImage,
+        &ScreenImage,
+        f64,
+        &mut Vec<Bound>,
+    ) -> Result<String, AdapterError>,
+    stage: &mut AdapterDiagnostic,
+) -> Result<Result<TargetCapture, AdapterError>, AdapterError> {
+    projected_targets_with_diagnostics(wda, key, cached, augment, stage, crate::timing::outcome)
+        .await
+}
+
+async fn projected_targets_with_diagnostics(
+    wda: &impl WdaRequest,
+    key: &cache::Key,
     mut cached: Option<&Snapshot>,
     mut augment: impl FnMut(
         &str,
@@ -1154,6 +1220,7 @@ async fn projected_targets(
         &mut Vec<Bound>,
     ) -> Result<String, AdapterError>,
     stage: &mut AdapterDiagnostic,
+    mut outcome: impl FnMut(&'static str, bool),
 ) -> Result<Result<TargetCapture, AdapterError>, AdapterError> {
     loop {
         *stage = AdapterDiagnostic::TargetCapture;
@@ -1169,19 +1236,16 @@ async fn projected_targets(
         let plan = if cached_for_key.is_some() {
             match capture_plan(wda, &key.session, cached_for_key, true).await {
                 Ok(plan) => Some(plan),
-                Err(failure) => {
-                    if matches!(failure, CaptureFailure::HomeScreen) {
-                        *stage = AdapterDiagnostic::TargetHome;
-                    }
-                    return Ok(Err(AdapterError));
-                }
+                Err(failure) => return Ok(Err(failure.report(stage, &mut outcome))),
             }
         } else {
             None
         };
         let snapshot_cost = matches!(&plan, Some(CapturePlan::Snapshot(_)))
             .then(|| cached_for_key.expect("proven snapshot reuse").cost.clone());
+        let mut work_started = false;
         let work = async {
+            work_started = true;
             let Captured {
                 xml,
                 items,
@@ -1200,12 +1264,7 @@ async fn projected_targets(
                 }
                 None => captured(wda, &key.session, None).await,
             }
-            .map_err(|failure| {
-                if matches!(failure, CaptureFailure::HomeScreen) {
-                    *stage = AdapterDiagnostic::TargetHome;
-                }
-                AdapterError
-            })?;
+            .map_err(|failure| failure.report(stage, &mut outcome))?;
             let snapshot = Snapshot {
                 key: key.clone(),
                 cost: super::outline::xml_cost(&xml)?,
@@ -1276,6 +1335,9 @@ async fn projected_targets(
             Err(error) => {
                 if error == TargetWorkError::Budget {
                     *stage = AdapterDiagnostic::TargetBudget;
+                } else if !work_started {
+                    // Preflight and profile setup share this inner error channel.
+                    outcome("target_capture_work_started", false);
                 }
                 return Ok(Err(AdapterError));
             }
@@ -1314,16 +1376,24 @@ fn snapshot_effect(input: &Input, snapshot: &Snapshot) -> Result<bool, AdapterEr
 fn recover_ocr_capture<T>(
     mut capture: impl FnMut(bool) -> (Result<T, AdapterError>, bool),
     mut expired: impl FnMut() -> bool,
+    outcome: impl FnOnce(&'static str, bool),
 ) -> Result<T, AdapterError> {
+    // A late failure keeps its original reason, including restoration failure.
+    // Only an otherwise successful capture was refused by publication alone.
+    let late = |result: Result<T, AdapterError>| {
+        result?;
+        outcome("target_capture_publication_deadline", false);
+        Err(AdapterError)
+    };
     let (result, retryable) = capture(false);
     if expired() {
-        return Err(AdapterError);
+        return late(result);
     }
     if result.is_ok() || !retryable {
         return result;
     }
     let (result, _) = capture(true);
-    if expired() { Err(AdapterError) } else { result }
+    if expired() { late(result) } else { result }
 }
 
 impl WdaAdapter {
@@ -1470,6 +1540,7 @@ impl WdaAdapter {
                 (result, retryable)
             },
             || Instant::now() >= deadline,
+            crate::timing::outcome,
         );
         if result.is_err() {
             self.targets = None;
@@ -1894,6 +1965,7 @@ mod tests {
                 }
             },
             || false,
+            |_, _| panic!("on-time capture"),
         )
         .unwrap();
         assert_eq!(calls, [false, true]);
@@ -1910,6 +1982,7 @@ mod tests {
                     (Err(super::AdapterError), retryable)
                 },
                 || false,
+                |_, _| panic!("on-time refusal"),
             );
             assert!(result.is_err());
             assert_eq!(calls, if retryable { 2 } else { 1 });
@@ -1919,15 +1992,16 @@ mod tests {
     #[test]
     fn ocr_recovery_budget_excludes_late_targets_without_cancelling_the_attempt() {
         use std::cell::Cell;
-        for expire_on_check in [0, 1] {
+        for (expire_on_check, succeeds) in [(0, false), (0, true), (1, true)] {
             let mut calls = 0;
             let checks = Cell::new(0);
             let mut restored = false;
+            let mut outcome = None;
             let result = super::recover_ocr_capture(
                 |fresh| {
                     calls += 1;
                     restored = true;
-                    if fresh {
+                    if fresh || (succeeds && expire_on_check == 0) {
                         (Ok("late targets"), false)
                     } else {
                         (Err(super::AdapterError), true)
@@ -1938,6 +2012,11 @@ mod tests {
                     checks.set(check + 1);
                     check >= expire_on_check
                 },
+                |name, ok| outcome = Some((name, ok)),
+            );
+            assert_eq!(
+                outcome,
+                succeeds.then_some(("target_capture_publication_deadline", false))
             );
             assert!(result.is_err());
             assert!(restored);
@@ -2004,6 +2083,15 @@ mod tests {
     const XML: &str = r#"<AppiumAUT><XCUIElementTypeApplication x="0" y="0" width="400" height="800"><XCUIElementTypeButton name="choose" label="Choose" visible="true" enabled="true" x="10" y="20" width="100" height="40"/></XCUIElementTypeApplication></AppiumAUT>"#;
     fn item() -> Value {
         json!({"ELEMENT":"native-one","element-6066-11e4-a52e-4f735466cecf":"native-one","type":"XCUIElementTypeButton","label":"Choose","attribute/name":"choose","attribute/value":null,"attribute/placeholderValue":null,"attribute/focused":false,"attribute/hittable":true,"attribute/selected":false,"enabled":true,"displayed":true,"rect":{"x":10,"y":20,"width":100,"height":40}})
+    }
+
+    fn application_item() -> Value {
+        let mut app = item();
+        app["ELEMENT"] = json!("application");
+        app["element-6066-11e4-a52e-4f735466cecf"] = json!("application");
+        app["type"] = json!("XCUIElementTypeApplication");
+        app["rect"] = json!({"x":0,"y":0,"width":400,"height":800});
+        app
     }
 
     #[test]
@@ -2504,6 +2592,117 @@ mod tests {
                 .is_err()
         );
         assert_eq!(fake.inputs.get(), 0);
+        runner.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn first_target_capture_distinguishes_refusals_without_changing_public_errors() {
+        let runner = tokio::spawn(async {});
+        let key = fixture_key(runner.id());
+        for (case, reason) in [
+            (0, "target_capture_foreground"),
+            (1, "target_capture_inventory"),
+            (2, "target_capture_scale"),
+            (3, "target_capture_viewport"),
+            (4, "target_capture_mapping_before"),
+            (5, "target_capture_display_after"),
+            (6, "target_capture_work_started"),
+            (7, "target_capture_inventory"),
+        ] {
+            let mut fake = FullCapture::new();
+            match case {
+                0 => fake.app = "",
+                // Both joined reads fail. Inventory precedes scale in validation order.
+                1 => {
+                    fake.items = json!({"error":"fixture error"});
+                    fake.scale = 0.;
+                }
+                2 => fake.scale = 0.,
+                3 => fake.xml = "<AppiumAUT><XCUIElementTypeOther/></AppiumAUT>".into(),
+                4 => fake.window_size[0] += 1.,
+                5 => fake.display_change_after_images = Some(2),
+                6 => fake.xml = "<AppiumAUT>".into(),
+                _ => {
+                    fake.items = json!({"error":"fixture error"});
+                    fake.restoration_fails = true;
+                }
+            }
+            let mut stage = AdapterDiagnostic::TargetCapture;
+            let mut outcomes = Vec::new();
+            let result = projected_targets_with_diagnostics(
+                &fake,
+                &key,
+                None,
+                fixture_projection,
+                &mut stage,
+                |check, ok| outcomes.push((check, ok)),
+            )
+            .await;
+            if fake.restoration_fails {
+                assert!(
+                    result.is_err(),
+                    "unproven restoration must remain an outer error"
+                );
+                assert_ne!(*fake.settings.borrow(), FullCapture::original_settings());
+            } else {
+                assert!(result.unwrap().is_err());
+                assert_eq!(stage.code(), "AdapterTargetCapture");
+                assert_eq!(*fake.settings.borrow(), FullCapture::original_settings());
+            }
+            assert_eq!(outcomes, [(reason, false)]);
+            assert_eq!(fake.preflight_reads.get(), 1);
+            assert_eq!(
+                fake.inventory_reads.get(),
+                usize::from(!matches!(case, 0 | 6))
+            );
+            assert_eq!(fake.settings_writes.get(), if case == 6 { 0 } else { 2 });
+            assert_eq!(fake.inputs.get(), 0);
+        }
+        runner.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn first_target_capture_never_infers_native_field_or_application_membership() {
+        let runner = tokio::spawn(async {});
+        let key = fixture_key(runner.id());
+        for kind in ["XCUIElementTypeTextField", "XCUIElementTypeSearchField"] {
+            let mut fake = FullCapture::new();
+            fake.xml = XML.replace("XCUIElementTypeButton", kind);
+            fake.items[0]["type"] = json!(kind);
+            let (_, entries, _) = projected_targets(
+                &fake,
+                &key,
+                None,
+                fixture_projection,
+                &mut AdapterDiagnostic::TargetCapture,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(entries.len(), 1);
+            assert!(entries[0].public.can_type);
+            // Full observation gets the viewport from XML. The same inventory
+            // alone cannot establish application membership for a scoped tap.
+            let mapping = entries[0].mapping.unwrap();
+            assert!(fast::checked_rows(&fake.items, mapping).is_err());
+            fake.items.as_array_mut().unwrap().push(application_item());
+            assert!(fast::checked_rows(&fake.items, mapping).is_ok());
+
+            fake.items = json!([]);
+            let (_, entries, _) = projected_targets(
+                &fake,
+                &key,
+                None,
+                fixture_projection,
+                &mut AdapterDiagnostic::TargetCapture,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(entries.is_empty());
+            assert_eq!(*fake.settings.borrow(), FullCapture::original_settings());
+            assert_eq!(fake.inputs.get(), 0);
+        }
         runner.await.unwrap();
     }
 
@@ -3103,12 +3302,7 @@ mod tests {
         });
         let snapshot = fake.snapshot(&key, Duration::ZERO);
         assert!(text::basis(&snapshot, &bound).is_some());
-        let mut app = item();
-        app["ELEMENT"] = json!("application");
-        app["element-6066-11e4-a52e-4f735466cecf"] = json!("application");
-        app["type"] = json!("XCUIElementTypeApplication");
-        app["rect"] = json!({"x":0,"y":0,"width":400,"height":800});
-        fake.items.as_array_mut().unwrap().push(app);
+        fake.items.as_array_mut().unwrap().push(application_item());
         let input = Input {
             token: 17,
             key,
