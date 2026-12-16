@@ -53,6 +53,7 @@ CAPTURE_NAMES = {"ownership_before", "screenshot_request", "source_request", "ap
 COHERENCE_NAMES = {"screenshot_before_request", "screenshot_before_json", "capture_coherence",
                    "app_before_request", "app_before_json", "lock_before_request", "lock_before_json"}
 OUTLINE_NAMES = {"outline_source_request", "outline_cost"}
+CAPTURE_STAGES = CAPTURE_NAMES | COHERENCE_NAMES | OUTLINE_NAMES
 
 
 class BenchError(Exception):
@@ -144,8 +145,7 @@ def operation_stages(rows):
                 writes.append((interval, value / 1000))
         if "capture" in row:
             for sample in row["capture"]["stages"]:
-                require(sample.get("stage") in CAPTURE_NAMES | COHERENCE_NAMES | OUTLINE_NAMES,
-                        "unknown_capture_stage")
+                require(sample.get("stage") in CAPTURE_STAGES, "unknown_capture_stage")
                 require(sample.get("ok") is True, "failed_capture_trace")
                 require(type(sample.get("elapsed_us")) is int and sample["elapsed_us"] >= 0,
                         "invalid_trace_duration")
@@ -606,7 +606,7 @@ def reference_report(report, digest):
         f"{prefix}span.{stage}.{kind}" for prefix in ("", "mcp.")
         for stage in SPAN_NAMES for kind in ("work", "covered")
     } | {f"{prefix}capture_{index}.{stage}" for prefix in ("", "mcp.")
-         for index in (0, 1) for stage in CAPTURE_NAMES | OUTLINE_NAMES}
+         for index in (0, 1) for stage in CAPTURE_STAGES}
     for case in CASES:
         row = summary[case]
         require(qualified_summary(row)

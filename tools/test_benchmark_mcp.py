@@ -279,6 +279,29 @@ class BenchmarkTests(unittest.TestCase):
         with self.assertRaises(BenchError):
             reference_report(report, "d" * 64)
 
+    def test_reference_retains_paired_capture_timings_but_rejects_unknown_stages(self):
+        names = ("screenshot_before_request", "screenshot_before_json", "app_before_request",
+                 "app_before_json", "lock_before_request", "lock_before_json", "capture_coherence")
+        capture = {"stages": [{"stage": name, "elapsed_us": 1250, "ok": True}
+                              for name in (*sorted(CAPTURE_NAMES), *names)]}
+        stages = operation_stages([{"capture": capture}, {"capture": capture}])
+        rows = [{"case": case, "outcome": "pass", "elapsed_ms": 10, "cleanup_ms": 1,
+                 "trace_valid": True, "stages_ms": stages if case == "swipe" else {}}
+                for case in CASES for _ in range(20)]
+        report = {"version": 1, "calibration": False, "trace_valid": True, "failure": None,
+                  "plan_sha256": "a" * 64, "service_build": "b" * 40, "client_build": "c" * 40,
+                  "samples": rows, "summary": summarize(rows)}
+        result = reference_report(report, "d" * 64)
+        for index in (0, 1):
+            for name in names:
+                key = f"capture_{index}.{name}"
+                self.assertEqual(result["summary"]["swipe"]["stages_ms"][key],
+                                 {"n": 20, "p50": 1.25, "p95": 1.25})
+        stages["capture_0.private_context"] = 1
+        report["summary"] = summarize(rows)
+        with self.assertRaisesRegex(BenchError, "unknown_reference_metric"):
+            reference_report(report, "d" * 64)
+
     def test_image_measurement_keeps_fixture_verification_separate(self):
         class FakePeer:
             healthy = True
