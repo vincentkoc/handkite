@@ -439,6 +439,80 @@ async fn lost_owner_refuses_startup_before_device_access() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn plan_start_diagnostic_tracks_callbacks_without_signalling_readiness() {
+    let (phase, receiver) = watch::channel(PlanState::starting());
+    let initial_deadline = deadline();
+    let mut listener = PlanListener {
+        phase,
+        initial_deadline,
+    };
+    let check = |expected: &str| {
+        assert!(!receiver.has_changed().unwrap());
+        let state = *receiver.borrow();
+        assert_eq!(
+            effective_startup_deadline(state, initial_deadline),
+            initial_deadline
+        );
+        let mut output = Vec::new();
+        assert_eq!(
+            startup_timeout_error(state, &mut output),
+            RunnerError::PlanStartUnproven
+        );
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            format!("handkited: runner_startup_stage=plan_start_unproven {expected}\n")
+        );
+    };
+
+    listener
+        .log_message("private fixture: runner_ready")
+        .await
+        .unwrap();
+    check("bundle_ready=false runner_ready=false ui_initializing=false");
+    listener.test_bundle_ready().await.unwrap();
+    check("bundle_ready=true runner_ready=false ui_initializing=false");
+    listener
+        .did_begin_initializing_for_ui_testing()
+        .await
+        .unwrap();
+    check("bundle_ready=true runner_ready=false ui_initializing=true");
+    listener
+        .test_runner_ready_with_capabilities()
+        .await
+        .unwrap();
+    listener.test_bundle_ready().await.unwrap();
+    check("bundle_ready=true runner_ready=true ui_initializing=true");
+}
+
+#[tokio::test(start_paused = true)]
+async fn plan_start_diagnostic_preserves_other_startup_outcomes() {
+    let (phase, receiver) = watch::channel(PlanState::starting());
+    let mut listener = PlanListener {
+        phase,
+        initial_deadline: deadline(),
+    };
+    let check = |expected| {
+        let mut output = Vec::new();
+        assert_eq!(
+            startup_timeout_error(*receiver.borrow(), &mut output),
+            expected
+        );
+        assert!(output.is_empty());
+    };
+
+    listener.test_bundle_ready().await.unwrap();
+    listener
+        .log_debug_message("entering wait loop for enabling automation mode")
+        .await
+        .unwrap();
+    check(RunnerError::AuthorizationRequired);
+    listener.did_begin_executing_test_plan().await.unwrap();
+    check(RunnerError::StartupTimedOut);
+    listener.fail(RunnerError::PairingRequired);
+    check(RunnerError::PairingRequired);
+}
+
+#[tokio::test(start_paused = true)]
 async fn stale_ready_endpoint_cannot_replace_this_launchs_plan_callback() {
     let dropped = Arc::new(AtomicUsize::new(0));
     let probes = AtomicUsize::new(0);

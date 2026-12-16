@@ -477,7 +477,8 @@ impl OwnedWdaRunner {
         // A ready response cannot override an observed deadline or task/plan exit.
         let deadline = effective_startup_deadline(*phase.borrow(), deadline);
         if Instant::now() >= deadline {
-            return Err(startup_timeout_error(*phase.borrow()));
+            let state = *phase.borrow();
+            return Err(startup_timeout_error(state, std::io::stderr()));
         }
         if let Some(error) = phase.borrow().failure {
             return Err(error);
@@ -671,15 +672,24 @@ enum PlanPhase {
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct PlanState {
     phase: PlanPhase,
+    callbacks: StartupCallbacks,
     automation_waiting: bool,
     authorization_deadline: Option<Instant>,
     failure: Option<RunnerError>,
+}
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+struct StartupCallbacks {
+    bundle_ready: bool,
+    runner_ready: bool,
+    ui_initializing: bool,
 }
 
 impl PlanState {
     fn starting() -> Self {
         Self {
             phase: PlanPhase::Starting,
+            callbacks: StartupCallbacks::default(),
             automation_waiting: false,
             authorization_deadline: None,
             failure: None,
@@ -702,7 +712,9 @@ async fn wait_startup_deadline(
             let state = phase.borrow();
             let deadline = effective_startup_deadline(*state, initial);
             if Instant::now() >= deadline {
-                return startup_timeout_error(*state);
+                let snapshot = *state;
+                drop(state);
+                return startup_timeout_error(snapshot, std::io::stderr());
             }
             deadline
         };
@@ -717,13 +729,19 @@ async fn wait_startup_deadline(
     }
 }
 
-fn startup_timeout_error(state: PlanState) -> RunnerError {
+fn startup_timeout_error(state: PlanState, mut diagnostic: impl std::io::Write) -> RunnerError {
     if let Some(error) = state.failure {
         error
     } else if state.phase == PlanPhase::Starting {
         if state.automation_waiting {
             RunnerError::AuthorizationRequired
         } else {
+            let seen = state.callbacks;
+            let _ = writeln!(
+                diagnostic,
+                "handkited: runner_startup_stage=plan_start_unproven bundle_ready={} runner_ready={} ui_initializing={}",
+                seen.bundle_ready, seen.runner_ready, seen.ui_initializing
+            );
             RunnerError::PlanStartUnproven
         }
     } else {
@@ -794,12 +812,19 @@ struct PlanListener {
 }
 
 impl XCUITestListener for PlanListener {
+    async fn test_bundle_ready(&mut self) -> Result<(), IdeviceError> {
+        self.record_callback(|seen| seen.bundle_ready = true);
+        Ok(())
+    }
+
     async fn test_runner_ready_with_capabilities(&mut self) -> Result<(), IdeviceError> {
+        self.record_callback(|seen| seen.runner_ready = true);
         eprintln!("handkited: runner_startup_stage=runner_ready");
         Ok(())
     }
 
     async fn did_begin_initializing_for_ui_testing(&mut self) -> Result<(), IdeviceError> {
+        self.record_callback(|seen| seen.ui_initializing = true);
         eprintln!("handkited: runner_startup_stage=ui_initializing");
         Ok(())
     }
@@ -911,6 +936,16 @@ impl XCUITestListener for PlanListener {
 }
 
 impl PlanListener {
+    fn record_callback(&self, record: impl FnOnce(&mut StartupCallbacks)) {
+        self.phase.send_if_modified(|state| {
+            if state.phase == PlanPhase::Starting && state.failure.is_none() {
+                record(&mut state.callbacks);
+            }
+            // Silent update: diagnostic evidence must never wake readiness waiters.
+            false
+        });
+    }
+
     fn fail(&self, error: RunnerError) {
         self.phase.send_if_modified(|state| {
             if state.failure.is_some() || state.phase == PlanPhase::Finished {
