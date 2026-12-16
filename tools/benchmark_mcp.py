@@ -1139,6 +1139,64 @@ def correlate_prefix(client_by_op, service_by_op):
     return dict(zip(client, service)), len(client) == len(service) == len(all_service)
 
 
+def swipe_probe_result(rows):
+    """Classify an already validated paired swipe without inferring why a probe missed."""
+    markers = {"tree_cache_probe", "tree_cache_hit", "tree_cache_fresh_before_read", "wda_write_request"}
+    events = [row for row in rows if "capture" in row or row.get("stage") in markers]
+    if len(events) < 3:
+        return "unclassified"
+    *prefix, before, write, after = events
+    if ("capture" not in before or "capture" not in after
+            or write.get("stage") != "wda_write_request" or "elapsed_us" not in write
+            or after["capture"].get("reused_tree", False) is not False):
+        return "unclassified"
+    reused = before["capture"].get("reused_tree", False)
+    if not prefix:
+        return "no_probe" if reused is False else "unclassified"
+    if (len(prefix) not in (2, 3) or prefix[0].get("stage") != "tree_cache_probe"
+            or "elapsed_us" not in prefix[0] or prefix[-1].get("stage") != "tree_cache_hit"
+            or type(reused) is not bool or prefix[-1].get("ok") is not reused):
+        return "unclassified"
+    if len(prefix) == 3:
+        if (prefix[1].get("stage") == "tree_cache_fresh_before_read"
+                and prefix[1].get("ok") is False and not reused):
+            return "expired_before_read"
+        return "unclassified"
+    return "hit" if reused else "miss"
+
+
+def swipe_timings(report):
+    """Diagnostic subsets only. A probe overlaps the first capture on a hit."""
+    if (report.get("qualified") is not True or report.get("capture_mode") != "paired"
+            or "swipe" not in report["selected_cases"]):
+        return None
+    rows = [row for row in report["samples"] if row["case"] == "swipe"]
+    if not all(completed_trial(row) and row["capture_kind"] == "paired" for row in rows):
+        return None
+    measured = [row for row in rows if not row["warmup"]]
+    if len(measured) < 20:
+        return None
+    stages = {"probe_ms": "span.tree_cache_probe.covered", "input_ms": "input_request",
+              "pre_capture_ms": "capture_0.capture_total", "post_capture_ms": "capture_1.capture_total",
+              "pre_source_ms": "capture_0.source_request", "post_source_ms": "capture_1.source_request"}
+    groups = {}
+    for row in measured:
+        label = row.get("pre_tree_probe")
+        if label not in ("hit", "miss", "expired_before_read", "no_probe"):
+            label = "unclassified"
+        groups.setdefault(label, []).append(row)
+    result = {}
+    for label, group in groups.items():
+        times = [row["elapsed_ms"] for row in group]
+        result[label] = {"client_ms": quantiles(times),
+                         "at_or_above_budget": sum(t >= BUDGETS_MS["swipe"] for t in times)}
+        for name, stage in stages.items():
+            values = [row["stages_ms"][stage] for row in group if stage in row["stages_ms"]]
+            if values:
+                result[label][name] = quantiles(values)
+    return result
+
+
 def attach_stages(campaign, service_rows, expected_pid):
     peer = campaign.peer
     require(peer.trace_error is None, "client_trace_invalid")
@@ -1168,6 +1226,8 @@ def attach_stages(campaign, service_rows, expected_pid):
                 <= {row.get("stage") for row in service}, "incomplete_service_trace")
         if sample["outcome"] == "pass":
             validate_measured_stages(sample["case"], service, sample["capture_kind"])
+            if sample["case"] == "swipe" and sample["capture_kind"] == "paired":
+                sample["pre_tree_probe"] = swipe_probe_result(service)
         stages = {"mcp." + key: value for key, value in operation_stages(client_by_op[op]).items()}
         stages.update(operation_stages(service))
         sample["service_operation"] = correspondence[op]
@@ -1314,12 +1374,17 @@ def main():
                   "summary": summarize(campaign.samples)}
         report["qualified"] = (not args.calibrate and campaign.failure is None and trace_valid
                                and all(qualified_case(report, case) for case in campaign.selected_cases))
+        breakdown = swipe_timings(report)
+        if breakdown is not None:
+            report["swipe_timings"] = breakdown
         write_report(args.output, report)
         compact = {name: {key: value[key] for key in ("attempts", "passed", "completed",
                                                    "infrastructure_stops", "input_failures", "failures", "client_ms")}
                    for name, value in report["summary"].items()}
         result = {"complete": campaign.failure is None, "qualified": report["qualified"],
                   "summary": compact}
+        if breakdown is not None:
+            result["swipe_timings"] = breakdown
         if args.failure_images_prefix is not None and campaign._failed_scroll_images is not None:
             try:
                 result["failure_image_hashes"] = campaign.write_failed_scroll_images(args.failure_images_prefix)

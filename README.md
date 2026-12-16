@@ -620,6 +620,16 @@ Preparation failures retain their case, step, request identity, fixed change
 flags and failing predicate names, without predicate values. An unmeasured
 setup failure cannot disappear from the report.
 
+Qualified paired runs that include swipe also report `swipe_timings`. Each
+group shows the number of measured requests at or above 2,000 ms, plus sample
+counts and p50/p95 for the client and each available stage. A `hit` reused
+the tree. A `miss` includes trees that aged out during the read.
+`expired_before_read` means the tree expired during the ownership check and
+the optional comparison was skipped. `no_probe` means no comparison started.
+Ambiguous evidence stays `unclassified`. The probe overlaps the first capture
+on hits, so do not add those times. Use these groups to investigate slow
+requests. The full cohort still determines qualification and regression.
+
 Swipe cleanup now uses `settle: 5` observations before and after its inverse
 gesture. This accepts two consecutive matching device, state, full-tree and
 image frames within five reads, then uses the newest revision. It sends no

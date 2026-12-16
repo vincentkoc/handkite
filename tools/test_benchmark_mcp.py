@@ -731,6 +731,113 @@ class BenchmarkTests(unittest.TestCase):
         with self.assertRaises(BenchError):
             validate_measured_stages("tap", rows, "paired")
 
+    def test_swipe_probe_labels_require_unambiguous_evidence(self):
+        from benchmark_mcp import swipe_probe_result
+
+        probe = {"stage": "tree_cache_probe", "elapsed_us": 800, "started_us": 10}
+        hit = {"stage": "tree_cache_hit", "ok": True}
+        miss = dict(hit, ok=False)
+        expiry = {"stage": "tree_cache_fresh_before_read", "ok": False}
+        write = {"stage": "wda_write_request", "elapsed_us": 1}
+        pair = [{"capture": {}}, write, {"capture": {}}]
+        reused = [{"capture": {"reused_tree": True}}, *pair[1:]]
+        self.assertEqual(swipe_probe_result(pair), "no_probe")
+        self.assertEqual(swipe_probe_result([probe, hit] + reused), "hit")
+        self.assertEqual(swipe_probe_result([probe, miss] + pair), "miss")
+        self.assertEqual(swipe_probe_result([probe, expiry, miss] + pair), "expired_before_read")
+        for rows in (reused, [probe] + pair, [miss] + pair, [expiry] + pair,
+                     [probe, hit] + pair, [probe, miss] + reused, [probe, hit, expiry] + reused,
+                     [probe, probe, miss] + pair, [probe, miss, miss] + pair,
+                     [probe, miss, expiry, expiry] + pair, [probe, dict(miss, ok=0)] + pair,
+                     [probe, miss, dict(expiry, ok=True)] + pair, pair + pair,
+                     [miss, probe] + pair, [probe, miss, expiry] + pair, [write, pair[0], pair[2]],
+                     [pair[0], probe, miss, write, pair[2]], [pair[0], pair[2], write],
+                     [pair[0], write, write, pair[2]], [pair[0], pair[2]]):
+            with self.subTest(rows=rows):
+                self.assertEqual(swipe_probe_result(rows), "unclassified")
+
+    def test_swipe_expiry_survives_trace_correlation_without_changing_qualification(self):
+        from benchmark_mcp import qualified_case, swipe_timings
+
+        service, client, samples = [], [], []
+        for op in range(1, 21):
+            samples.append({"operation": op, "case": "swipe", "ordinal": op, "warmup": False,
+                            "outcome": "pass", "capture_kind": "paired",
+                            "elapsed_ms": 2100, "cleanup_ms": 1})
+            client.extend({"stage": name, "operation": op, "started_us": 0, "elapsed_us": 1}
+                          for name in ("mcp_request", "mcp_serialization", "mcp_write",
+                                       "mcp_service_decode", "mcp_tree_projection", "mcp_service_exchange"))
+            service.extend({"stage": name, "operation": op, "started_us": 0, "elapsed_us": 1}
+                           for name in ("service_request", "service_serialization", "service_write",
+                                        "controller_dispatch", "wire_image_encode", "wda_read_request",
+                                        "usb_discovery", "usb_connect", "wda_send", "wda_response",
+                                        "owned_session_checks", "action_session_checks",
+                                        "tree_cache_probe"))
+            service.extend({"operation": op, "stage": name, "ok": False}
+                           for name in ("tree_cache_fresh_before_read", "tree_cache_hit"))
+            for index in range(2):
+                if index:
+                    service.append({"operation": op, "stage": "wda_write_request",
+                                    "started_us": 5, "elapsed_us": 1})
+                stages = [{"stage": name, "elapsed_us": 2, "ok": True} for name in sorted(CAPTURE_NAMES)]
+                service.append({"operation": op, "capture": {"stages": stages}})
+        for pid, rows in [(8, client), (9, service)]:
+            for sequence, row in enumerate(rows):
+                row.update(handkite_timing=1, pid=pid, sequence=sequence)
+        peer = SimpleNamespace(trace_error=None, trace=client, calls=[])
+        attach_stages(SimpleNamespace(peer=peer, samples=samples), service, 9)
+        report = {"capture_mode": "paired", "selected_cases": ["swipe"],
+                  "samples": samples, "summary": summarize(samples)}
+        report["qualified"] = qualified_case(report, "swipe")
+        self.assertTrue(report["qualified"])
+        self.assertEqual(report["summary"]["swipe"]["pre_tree_reuses"], 0)
+        group = swipe_timings(report)["expired_before_read"]
+        self.assertEqual(group["at_or_above_budget"], 20)
+        self.assertEqual(group["probe_ms"]["p95"], .001)
+        self.assertEqual(group["pre_source_ms"]["n"], 20)
+        self.assertIsNone(swipe_timings(dict(report, samples=samples[:-1])))
+        samples[0]["trace_valid"] = False
+        self.assertIsNone(swipe_timings(report))
+
+    def test_swipe_timings_show_only_qualified_paired_trials_and_keep_overlaps_separate(self):
+        from benchmark_mcp import swipe_timings
+
+        labels = ["hit", "miss", "expired_before_read", "no_probe"]
+        rows = []
+        for i, label in enumerate(labels * 5):
+            stages = {"capture_0.capture_total": 500, "capture_1.capture_total": 850,
+                      "capture_1.source_request": 720, "input_request": 300, "private": 999}
+            if label != "hit":
+                stages["capture_0.source_request"] = 400
+            if label != "no_probe":
+                stages["span.tree_cache_probe.covered"] = 150
+            rows.append({"case": "swipe", "ordinal": i + 1, "warmup": False, "outcome": "pass",
+                         "capture_kind": "paired", "trace_valid": True, "cleanup_ms": 10,
+                         "elapsed_ms": 2000 if label == "miss" else 1900,
+                         "pre_tree_probe": label, "stages_ms": stages})
+        rows.append(dict(rows[0], warmup=True, ordinal=0, elapsed_ms=9999))
+        rows.append(dict(rows[0], case="tap", elapsed_ms=9999))
+        report = {"qualified": True, "capture_mode": "paired", "selected_cases": ["swipe"],
+                  "samples": rows}
+        groups = swipe_timings(report)
+        self.assertEqual(set(groups), set(labels))
+        self.assertEqual(groups["hit"]["client_ms"], {"n": 5, "p50": 1900, "p95": 1900})
+        self.assertEqual(groups["hit"]["pre_capture_ms"]["p50"], 500)
+        self.assertNotIn("pre_source_ms", groups["hit"])
+        self.assertEqual(groups["miss"]["at_or_above_budget"], 5)
+        self.assertEqual(groups["miss"]["pre_source_ms"]["n"], 5)
+        self.assertEqual(groups["expired_before_read"]["probe_ms"]["p95"], 150)
+        self.assertEqual(groups["no_probe"]["post_source_ms"]["p50"], 720)
+        self.assertNotIn("probe_ms", groups["no_probe"])
+        self.assertNotIn("private", json.dumps(groups))
+        for changed in ({"qualified": False}, {"capture_mode": "image_only"}, {"selected_cases": ["tap"]}):
+            self.assertIsNone(swipe_timings(dict(report, **changed)))
+        rows[0]["pre_tree_probe"] = "private"
+        del rows[1]["pre_tree_probe"]
+        groups = swipe_timings(report)
+        self.assertNotIn("private", json.dumps(groups))
+        self.assertEqual(groups["unclassified"]["client_ms"]["n"], 2)
+
     def test_each_client_stage_is_required(self):
         rows = [{"stage": name} for name in ("mcp_request", "mcp_serialization", "mcp_write",
                 "mcp_service_decode", "mcp_tree_projection", "mcp_service_exchange")]
