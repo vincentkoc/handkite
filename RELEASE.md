@@ -363,7 +363,10 @@ again; check the phone's actual state first.
 
 Run the offline broker tests with
 `/usr/bin/python3 -B -m unittest discover -s tools -p test_supervised_device.py`.
-They use temporary state and fake device outcomes.
+They use temporary state and fake device outcomes. On macOS the full suite
+adds a read ACL to one temporary fixture to verify refusal. To run the
+remaining checks without changing any ACL, append `-k BrokerTests -k PureTests`.
+This still exercises hard links, unsafe ancestors and replacement during a read.
 
 ## Compact observation presentation
 

@@ -559,19 +559,17 @@ class BrokerTests(unittest.TestCase):
             with self.assertRaises(files.Refused):
                 stops.check()
 
-    def test_unsafe_acl_links_ancestors_and_post_read_path_race(self):
-        for case in range(5):
+    def test_unsafe_links_ancestors_and_post_read_path_race(self):
+        for case in ("hardlink", "writable_parent", "symlink_parent", "replace_after_read"):
             f = self.fixture()
             p, stops = f.open()
             self.addCleanup(p.close)
             self.addCleanup(stops.close)
-            if case == 0:
+            if case == "hardlink":
                 os.link(f.active, f.state / "linked")
-            elif case == 1:
-                subprocess.run(["/bin/chmod", "+a", "everyone allow read", str(f.active)], check=True)
-            elif case == 2:
+            elif case == "writable_parent":
                 f.state.chmod(0o777)
-            elif case == 3:
+            elif case == "symlink_parent":
                 held = f.state.with_name("held")
                 f.state.rename(held)
                 f.state.symlink_to(held)
@@ -672,6 +670,19 @@ class BrokerTests(unittest.TestCase):
         finally:
             left.close()
             right.close()
+
+
+@unittest.skipUnless(sys.platform == "darwin", "native filesystem policy uses macOS ACLs")
+class BrokerAclTests(unittest.TestCase):
+    def test_stop_rejects_an_added_acl_grant(self):
+        f = Fixture()
+        self.addCleanup(f.close)
+        p, stops = f.open()
+        self.addCleanup(p.close)
+        self.addCleanup(stops.close)
+        subprocess.run(["/bin/chmod", "+a", "everyone allow read", str(f.active)], check=True)
+        with self.assertRaises((files.Refused, OSError)):
+            stops.check()
 
 
 class PureTests(unittest.TestCase):
