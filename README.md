@@ -624,6 +624,16 @@ Preparation failures retain their case, step, request identity, fixed change
 flags and failing predicate names, without predicate values. An unmeasured
 setup failure cannot disappear from the report.
 
+For an observation refused with `AdapterTargetCapture`, the report records the
+client error in `calls`. Separately, `service_target_failures` lists the service
+operation and a fixed check name when a completed service request contains one
+unambiguous failure marker. The two processes have no shared request ID.
+Matching counts alone cannot tie a marker to a client call. For example,
+`target_capture_inventory` means the native inventory read failed, while
+`target_capture_work_completed` means the capture started and was interrupted.
+An absent label leaves the reason unknown. Normal service registration does
+not enable timings. The label cannot qualify a trial or authorize another input.
+
 Qualified paired runs that include swipe also report `swipe_timings`. Each
 group shows the number of measured requests at or above 2,000 ms, plus sample
 counts and p50/p95 for the client and each available stage. A `hit` reused

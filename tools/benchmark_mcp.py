@@ -54,6 +54,12 @@ COHERENCE_NAMES = {"screenshot_before_request", "screenshot_before_json", "captu
                    "app_before_request", "app_before_json", "lock_before_request", "lock_before_json"}
 OUTLINE_NAMES = {"outline_source_request", "outline_cost"}
 CAPTURE_STAGES = CAPTURE_NAMES | COHERENCE_NAMES | OUTLINE_NAMES
+TARGET_CAPTURE_CHECKS = {"target_capture_" + name for name in (
+    "owner_before", "key_before", "work_started", "work_completed", "display_before",
+    "foreground", "app_lock_before", "image_before", "source", "inventory", "scale",
+    "window", "image_after", "viewport", "decode_before", "mapping_before",
+    "decode_after", "mapping_after", "app_lock_after", "display_after", "xml_cost",
+    "owner_after", "key_after", "publication_deadline")}
 
 
 class BenchError(Exception):
@@ -324,7 +330,10 @@ class Peer:
         call["tool"] = name
         detail = result.get("structuredContent", {})
         if isinstance(detail, dict):
-            if detail.get("code") in ERROR_CODES:
+            if (name == "handkite_observe" and result.get("isError") is True
+                    and detail == {"code": "AdapterTargetCapture"}):
+                call["error_code"] = "AdapterTargetCapture"
+            elif detail.get("code") in ERROR_CODES:
                 call["error_code"] = detail["code"]
             changed = detail.get("changed")
             if isinstance(changed, dict):
@@ -799,6 +808,7 @@ class Campaign:
         self._suppress_failure_observe = False
         self.failure_kind = None
         self.failure_context = None
+        self.service_target_failures = []
         self.phase, self.case, self.step_index = "initialize", None, None
         self.preflight = preflight
         self.settings_reset = settings_reset
@@ -1139,6 +1149,35 @@ def correlate_prefix(client_by_op, service_by_op):
     return dict(zip(client, service)), len(client) == len(service) == len(all_service)
 
 
+def service_target_failures(service_by_op):
+    """Identify fixed failure markers in already validated service requests."""
+    # The two processes have no shared request ID. Even matching counts can
+    # hide an unrelated first request and a missing last request.
+    closing = ("service_serialization", "service_write", "service_request")
+    failures = []
+    for op, rows in service_by_op.items():
+        checks = [row for row in rows if isinstance(row.get("stage"), str)
+                  and row["stage"].startswith("target_capture_")]
+        if len(checks) != 1 or op <= 0:
+            continue
+        if (rows[-1]["sequence"] - rows[0]["sequence"] + 1 != len(rows)
+                or any(type(row["pid"]) is not int or row["pid"] <= 0
+                       or type(row["handkite_timing"]) is not int or row["sequence"] < 0
+                       for row in rows)):
+            continue
+        spans = [row for row in rows if row.get("stage") in closing]
+        if (tuple(row["stage"] for row in spans) != closing or spans[-1] is not rows[-1]
+                or any(type(row.get(key)) is not int or row[key] < 0
+                       for row in spans for key in ("started_us", "elapsed_us"))):
+            continue
+        check = checks[0]
+        if (set(check) == {"handkite_timing", "pid", "sequence", "operation", "stage", "ok"}
+                and check["ok"] is False and check["stage"] in TARGET_CAPTURE_CHECKS
+                and check["sequence"] < spans[0]["sequence"]):
+            failures.append({"service_operation": op, "check": check["stage"]})
+    return failures
+
+
 def swipe_probe_result(rows):
     """Classify an already validated paired swipe without inferring why a probe missed."""
     markers = {"tree_cache_probe", "tree_cache_hit", "tree_cache_fresh_before_read", "wda_write_request"}
@@ -1199,6 +1238,7 @@ def swipe_timings(report):
 
 def attach_stages(campaign, service_rows, expected_pid):
     peer = campaign.peer
+    campaign.service_target_failures = []
     require(peer.trace_error is None, "client_trace_invalid")
     trace_rows(peer.trace)
     require(trace_rows(service_rows) == expected_pid, "service_pid_changed")
@@ -1208,9 +1248,11 @@ def attach_stages(campaign, service_rows, expected_pid):
         client_by_op.setdefault(row["operation"], []).append(row)
     for row in sorted(service_rows, key=lambda row: row["sequence"]):
         service_by_op.setdefault(row["operation"], []).append(row)
+    campaign.service_target_failures = service_target_failures(service_by_op)
     correspondence, complete = correlate_prefix(client_by_op, service_by_op)
+    refused = {call["operation"] for call in peer.calls if call.get("error_code") == "AdapterTargetCapture"}
     for call in peer.calls:
-        if call["operation"] in correspondence:
+        if call["operation"] in correspondence and call["operation"] not in refused:
             call["service_operation"] = correspondence[call["operation"]]
     for sample in campaign.samples:
         if "operation" not in sample:
@@ -1230,6 +1272,9 @@ def attach_stages(campaign, service_rows, expected_pid):
                 sample["pre_tree_probe"] = swipe_probe_result(service)
         stages = {"mcp." + key: value for key, value in operation_stages(client_by_op[op]).items()}
         stages.update(operation_stages(service))
+        if op in refused:
+            # Still validate both streams. Do not infer which service request failed.
+            continue
         sample["service_operation"] = correspondence[op]
         captures = [row["capture"] for row in service if "capture" in row]
         sample["pre_tree_reused"] = bool(captures and captures[0].get("reused_tree") is True)
@@ -1372,6 +1417,8 @@ def main():
                   "failure_kind": campaign.failure_kind,
                   "failure_context": campaign.failure_context, "calls": peer.calls,
                   "summary": summarize(campaign.samples)}
+        if campaign.service_target_failures:
+            report["service_target_failures"] = campaign.service_target_failures
         report["qualified"] = (not args.calibrate and campaign.failure is None and trace_valid
                                and all(qualified_case(report, case) for case in campaign.selected_cases))
         breakdown = swipe_timings(report)

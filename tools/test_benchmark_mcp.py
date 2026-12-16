@@ -245,6 +245,81 @@ class BenchmarkTests(unittest.TestCase):
             attach_stages(campaign, service, 9)
         self.assertFalse(sample["trace_valid"])
 
+    def test_refused_target_observation_reports_one_fixed_service_check(self):
+        def span(name):
+            return {"stage": name, "started_us": 0, "elapsed_us": 1}
+
+        def stream(rows, pid, op):
+            return [dict(row, handkite_timing=1, pid=pid, sequence=i, operation=op)
+                    for i, row in enumerate(rows)]
+
+        client = [span(name) for name in ("mcp_service_exchange", "mcp_service_decode",
+                                          "mcp_serialization", "mcp_write", "mcp_request")]
+        check = {"stage": "target_capture_inventory", "ok": False}
+        closing = [span(name) for name in ("service_serialization", "service_write", "service_request")]
+        refusal = {"isError": True, "structuredContent": {"code": "AdapterTargetCapture"}}
+
+        def reported(service, result=refusal, tool="handkite_observe"):
+            call = {"operation": 4}
+            peer = SimpleNamespace(calls=[call], trace_error=None, trace=stream(client, 8, 4),
+                                   request=lambda *_: (result, call))
+            Peer.tool(peer, tool, {})
+            campaign = SimpleNamespace(peer=peer, samples=[])
+            attach_stages(campaign, stream(service, 9, 17), 9)
+            self.assertNotIn("private", json.dumps([call, campaign.service_target_failures]))
+            self.assertEqual(campaign.samples, [])
+            return call, campaign.service_target_failures
+
+        call, markers = reported([check, *closing])
+        self.assertEqual(call, {"operation": 4, "tool": "handkite_observe",
+                                "error_code": "AdapterTargetCapture"})
+        self.assertEqual(markers, [{"service_operation": 17, "check": "target_capture_inventory"}])
+        for service in (closing, [check, check, *closing], [*closing, check],
+                        [dict(check, stage="target_capture_private"), *closing],
+                        [dict(check, ok=0), *closing], [dict(check, ok=True), *closing],
+                        [dict(check, extra="private"), *closing],
+                        [dict(check, stage="target_capture_ocr_retry", ok=True), check, *closing],
+                        [check, closing[1], closing[0], closing[2]],
+                        [check, *closing[1:]], [check, *closing, closing[-1]]):
+            with self.subTest(service=service):
+                self.assertEqual(reported(service)[1], [])
+        for result in (dict(refusal, isError=1), {"isError": True}):
+            self.assertNotIn("error_code", reported(closing, result=result)[0])
+        self.assertNotIn("error_code", reported(closing, tool="handkite_tap")[0])
+
+    def test_target_failure_stays_with_service_when_the_traces_are_shifted(self):
+        def stream(pid, groups):
+            rows = []
+            for op, names in groups:
+                for name in names:
+                    detail = {"ok": False} if name == "target_capture_owner_after" else {
+                        "started_us": 0, "elapsed_us": 1}
+                    rows.append(dict(detail, pid=pid, sequence=len(rows), operation=op,
+                                     stage=name, handkite_timing=1))
+            return rows
+
+        exchange = ["mcp_service_exchange", "mcp_service_decode"]
+        ended = ["mcp_serialization", "mcp_write", "mcp_request"]
+        closing = ["service_serialization", "service_write", "service_request"]
+        # Request 16 can precede the first call. Request 18 can be missing.
+        # A fallback exchange in call 3 can also shift the second service request.
+        for count in (1, 2):
+            client = stream(8, [(3, exchange * count + ended), (4, exchange + ended)])
+            service = stream(9, [(16, closing), (17, ["target_capture_owner_after", *closing])])
+            call = {"operation": 4, "tool": "handkite_observe", "error_code": "AdapterTargetCapture"}
+            peer = SimpleNamespace(calls=[{"operation": 3}, call], trace=client, trace_error=None)
+            sample = {"operation": 4, "outcome": "tool_error"}
+            campaign = SimpleNamespace(peer=peer, samples=[sample])
+            attach_stages(campaign, service, 9)
+            self.assertEqual(campaign.service_target_failures,
+                             [{"service_operation": 17, "check": "target_capture_owner_after"}])
+            self.assertNotIn("service_operation", call)
+            self.assertEqual(sample, {"operation": 4, "outcome": "tool_error", "trace_valid": False})
+            self.assertNotIn("target_capture_owner_after", json.dumps(peer.calls))
+            with self.assertRaisesRegex(BenchError, "service_pid_changed"):
+                attach_stages(campaign, service, 10)
+            self.assertEqual(campaign.service_target_failures, [])
+
     def test_correlation_preserves_only_a_proven_terminal_prefix(self):
         def client(decoded):
             return [{"stage": "mcp_service_exchange"}] + ([{"stage": "mcp_service_decode"}] if decoded else [])
@@ -529,6 +604,7 @@ class BenchmarkTests(unittest.TestCase):
         from benchmark_mcp import main
 
         campaign = SimpleNamespace(run=lambda: None, samples=[], selected_cases=["tap"],
+                                   service_target_failures=[],
                                    failure="progress_output_closed", failure_kind="reporting_failure",
                                    failure_context={"phase": "progress"}, _failed_scroll_images=None)
         with tempfile.TemporaryDirectory() as directory:
@@ -550,6 +626,7 @@ class BenchmarkTests(unittest.TestCase):
             report = json.loads(output.read_text())
             self.assertEqual(report["failure"], "progress_output_closed")
             self.assertEqual(report["failure_kind"], "reporting_failure")
+            self.assertNotIn("service_target_failures", report)
             self.assertFalse(report["qualified"])
 
     def test_nearest_rank_percentiles_and_invalid_samples(self):
