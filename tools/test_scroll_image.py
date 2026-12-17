@@ -119,6 +119,10 @@ class DecoderTests(unittest.TestCase):
                 with self.assertRaises(TimeoutError):
                     decoder.decode(b'first')
                 start.assert_called_once()
+                self.assertEqual(start.call_args.args[0], [sys.executable, '-IBS', codec.__file__])
+                self.assertTrue(start.call_args.kwargs['close_fds'])
+                self.assertIs(start.call_args.kwargs['stdin'], start.call_args.kwargs['stdout'])
+                self.assertEqual(start.call_args.kwargs['stderr'], subprocess.DEVNULL)
                 self.assertEqual(decoder._channel.fileno(), -1)
                 start.return_value.wait.assert_called_once_with(timeout=0)
 

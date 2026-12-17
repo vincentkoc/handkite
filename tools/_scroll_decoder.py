@@ -1,12 +1,16 @@
 """Private, bounded macOS ImageIO worker for the scroll verifier."""
 
 import io
-import socket
 import struct
-import subprocess
 import sys
-import threading
-import time
+
+if __name__ != "__main__":
+    # Only the parent owns the socket, deadline and child lifetime. Keep
+    # process management off the worker's first-frame startup path.
+    import socket
+    import subprocess
+    import threading
+    import time
 
 
 MAX_ENCODED_BYTES = 16 * 1024 * 1024
