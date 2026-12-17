@@ -46,7 +46,7 @@ fn line_splice_reconstructs_exact_bytes_including_unicode_and_newlines() {
         ("head\nremoved\ntail\n", "head\ntail\n"),
         ("a\r\nb\r\n", "a\r\n\u{754c}\r\n"),
     ] {
-        let delta = line_delta(before, after, Revision(3)).unwrap();
+        let delta = line_delta(before, after, Revision(3), false).unwrap();
         assert_eq!(delta["base_revision"], 3);
         assert_eq!(apply(before, &delta), after);
     }
@@ -221,4 +221,65 @@ fn revision_acknowledgement_rejects_null_fractional_and_negative_inputs() {
         assert!(serde_json::from_value::<Options>(json!({"since_revision":value})).is_err());
     }
     assert!(serde_json::from_str::<Options>(r#"{"since_revision":3,"since_revision":3}"#).is_err());
+}
+
+#[test]
+fn distant_edits_use_smaller_opted_in_splices_on_the_acknowledged_tree() {
+    let first = format!("title\r\n{}footer", "same \"row\"\n".repeat(998));
+    let second = format!("café 🦊\r\n{}new footer\n", "same \"row\"\n".repeat(998));
+    let render = |opts| {
+        let mut cache = Cache::default();
+        cache.content(observation(3, &first), Options::default());
+        payload(&cache.content(observation(4, &second), options(opts)))
+    };
+    let legacy = render(json!({"since_revision":3}));
+    assert_eq!(legacy["accessibility_tree"], second);
+    assert_eq!(legacy["tree_delta_reset"], "not_smaller");
+    let result = render(json!({"since_revision":3,"multi_splice":true}));
+    let delta = &result["accessibility_tree_delta"];
+    assert_eq!(delta["base_revision"], 3);
+    assert!(result.get("accessibility_tree").is_none());
+    let splices = delta["splices"].as_array().unwrap();
+    assert_eq!(splices.len(), 2);
+    assert_eq!(splices[0]["start_line"], 0);
+    assert_eq!(splices[1]["start_line"], 999);
+    let rebuilt = splices
+        .iter()
+        .rev()
+        .fold(first.clone(), |text, edit| apply(&text, edit));
+    assert_eq!(rebuilt, second);
+    assert!(encoded_text_len(&result) < encoded_text_len(&legacy));
+    let stale = render(json!({"since_revision":2,"multi_splice":true}));
+    assert_eq!(stale["tree_delta_reset"], "baseline_unavailable");
+    assert_eq!(stale["accessibility_tree"], second);
+}
+
+#[test]
+fn single_splice_survives_adjacent_cheap_shifted_and_excessive_edits() {
+    let many = format!("a\n{}", "unchanged\n".repeat(16));
+    let changed = many.replace("a\n", "b\n");
+    for (old, new) in [
+        ("a\nb\n", "c\nd\n"),
+        ("a\nx\nb\n", "c\nx\nd\n"),
+        ("a\nb\n", "a\nx\nb\n"),
+        ("a\nx\nb\n", "a\nb\n"),
+        (&many.repeat(33), &changed.repeat(33)),
+    ] {
+        let delta = line_delta(old, new, Revision(1), true).unwrap();
+        assert_eq!(apply(old, &delta), new);
+        assert_eq!(Some(delta), line_delta(old, new, Revision(1), false));
+    }
+}
+
+#[test]
+fn multi_splice_is_an_explicit_text_only_capability() {
+    assert_eq!(schema()["properties"]["multi_splice"]["default"], false);
+    for bad in [
+        json!({"multi_splice":null}),
+        json!({"multi_splice":"true"}),
+        json!({"multi_splice":true,"tree_format":"elements"}),
+        json!({"multi_splice":true,"tree_format":"omit"}),
+    ] {
+        assert!(serde_json::from_value::<Options>(bad).is_err());
+    }
 }
