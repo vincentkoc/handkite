@@ -2,24 +2,29 @@
 
 The caller supplies a logical ROI excluding fixed bars/keyboard. This is a
 benchmark check, not an input admission or a claim that scrolling has settled.
-Only PNG/JPEG are decoded, by macOS sips in a private disposable directory.
+Only PNG/JPEG are decoded, by macOS ImageIO in an isolated worker.
 """
+from contextlib import nullcontext
 from dataclasses import dataclass
 import math
 import hashlib
-import os
-from pathlib import Path
 import struct
-import subprocess
-import tempfile
+
+if __package__:
+    from . import _scroll_decoder as codec
+else:
+    import _scroll_decoder as codec
 
 
-MAX_ENCODED_BYTES = 16 * 1024 * 1024
-MAX_PIXELS = 12_000_000
-MAX_DIMENSION = 8192
-MAX_BMP_BYTES = MAX_PIXELS * 4 + 4096
+ImageDecoder = codec.ImageDecoder
+MAX_ENCODED_BYTES = codec.MAX_ENCODED_BYTES
+MAX_PIXELS = codec.MAX_PIXELS
+MAX_DIMENSION = codec.MAX_DIMENSION
+MAX_BMP_BYTES = codec.MAX_BMP_BYTES
 MIN_SHIFT = 15
 MAX_SHIFT = 200
+MAX_MATCH_ERROR = 18
+MIN_MATCH_FRACTION = .80
 
 
 @dataclass(frozen=True)
@@ -33,20 +38,13 @@ class MotionResult:
     mean_error: float = 0.0
 
 
-def _dimensions(width, height):
-    if not (0 < width <= MAX_DIMENSION and 0 < height <= MAX_DIMENSION
-            and width * height <= MAX_PIXELS):
-        raise ValueError("dimensions")
-    return width, height
-
-
 def _encoded_dimensions(data):
     if not isinstance(data, bytes) or not 0 < len(data) <= MAX_ENCODED_BYTES:
         raise ValueError("encoded_size")
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         if len(data) < 33 or data[8:16] != b"\0\0\0\rIHDR":
             raise ValueError("png_header")
-        return (*_dimensions(*struct.unpack_from(">II", data, 16)), "png")
+        return (*codec.dimensions(*struct.unpack_from(">II", data, 16)), "png")
     if not data.startswith(b"\xff\xd8"):
         raise ValueError("format")
     at = 2
@@ -73,7 +71,7 @@ def _encoded_dimensions(data):
             if size < 8:
                 break
             height, width = struct.unpack_from(">HH", data, at + 3)
-            return (*_dimensions(width, height), "jpg")
+            return (*codec.dimensions(width, height), "jpg")
         at += size
     raise ValueError("jpeg_header")
 
@@ -101,7 +99,7 @@ def _bmp(data):
     declared, offset = struct.unpack_from("<I4xI", data, 2)
     dib, width, signed_height, planes, bits, compression = struct.unpack_from(
         "<IiiHHI", data, 14)
-    width, height = _dimensions(width, abs(signed_height))
+    width, height = codec.dimensions(width, abs(signed_height))
     if (dib not in (40, 52, 56, 108, 124) or offset < 14 + dib
             or planes != 1 or bits not in (24, 32) or compression != 0):
         raise ValueError("bmp_layout")
@@ -134,9 +132,11 @@ def _grid(bitmap, viewport, roi):
         raise ValueError("aspect_ratio")
     # Keep raster-row precision: a 3x image can move by a third of a point.
     rows, cols = min(1600, math.ceil(height * sy)), 64
-    return [bytes(bitmap.gray(min(bitmap.width - 1, int((x + (c + .5) * width / cols) * sx)),
-                              min(bitmap.height - 1, int((y + (r + .5) * height / rows) * sy)))
-                  for c in range(cols)) for r in range(rows)]
+    xs = [min(bitmap.width - 1, int((x + (c + .5) * width / cols) * sx))
+          for c in range(cols)]
+    ys = (min(bitmap.height - 1, int((y + (r + .5) * height / rows) * sy))
+          for r in range(rows))
+    return [bytes(bitmap.gray(px, py) for px in xs) for py in ys]
 
 
 def _edges(grid):
@@ -146,10 +146,41 @@ def _edges(grid):
                   for x in range(width)) for y in range(height)]
 
 
+def _possible_shifts(upper, lower, upper_edges, lower_edges, magnitudes, min_edges):
+    """Reject only offsets that cannot reach the required edge match count."""
+    def pack(rows, table=None):
+        # The exact comparison omits the first overlapping row and column.
+        pixels = b"".join(row[1:] for row in rows[1:])
+        return int.from_bytes(pixels if table is None else pixels.translate(table), "little")
+
+    # One byte per pixel. Biased differences stay in 1..255, so whole-integer
+    # addition never carries into a neighbor. Zero is reserved for non-edges.
+    a = pack(upper, bytes(128 - v // 2 for v in range(256)))
+    b = pack(lower, bytes(v // 2 for v in range(256)))
+    a_edges, b_edges = pack(upper_edges) * 255, pack(lower_edges) * 255
+    # Halving both values maps any error <= 18 to at most 9. A difference
+    # of 19 can also pass, so score every survivor at full precision.
+    limit = (MAX_MATCH_ERROR + 1) // 2
+    classify = b"\0" + bytes(1 if abs(v - 128) <= limit else 2 for v in range(1, 256))
+    stride = len(upper[0]) - 1
+    size = (len(upper) - 1) * stride
+    possible = []
+    for magnitude in magnitudes:
+        skip = magnitude * stride
+        edges = a_edges | (b_edges >> (8 * skip))
+        delta = (a + (b >> (8 * skip))) & edges
+        labels = delta.to_bytes(size, "little")[:size - skip].translate(classify)
+        hits = labels.count(1)
+        count = hits + labels.count(2)
+        if count >= min_edges and hits / count >= MIN_MATCH_FRACTION:
+            possible.append(magnitude)
+    return possible
+
+
 def _analyze(before, after, logical_height, direction):
     """Pure bounded math on equal, at-most 1600 x 64 grayscale grids."""
     height, width = len(before), len(before[0])
-    changed = sum(abs(a - b) > 20 for ra, rb in zip(before, after)
+    changed = sum(abs(a - b) > 20 for ra, rb in zip(before, after) if ra != rb
                   for a, b in zip(ra, rb)) / (height * width)
     if changed < .01:
         return MotionResult(False, "insufficient_change", changed_fraction=changed)
@@ -157,8 +188,11 @@ def _analyze(before, after, logical_height, direction):
     candidates = []
     scale = logical_height / height
     sign = -1 if direction == "up" else 1
-    for magnitude in range(math.ceil(MIN_SHIFT / scale),
-                           min(math.floor(MAX_SHIFT / scale), height // 2) + 1):
+    magnitudes = range(math.ceil(MIN_SHIFT / scale),
+                       min(math.floor(MAX_SHIFT / scale), height // 2) + 1)
+    min_edges = max(80, height * width * .005)
+    aligned = (after, before, ae, be) if sign < 0 else (before, after, be, ae)
+    for magnitude in _possible_shifts(*aligned, magnitudes, min_edges):
         shift = sign * magnitude
         start, end = max(0, shift), min(height, height + shift)
         errors = []
@@ -172,16 +206,16 @@ def _analyze(before, after, logical_height, direction):
                 error = abs(before[source][x] - after[y][x])
                 errors.append(error)
                 baseline += abs(before[y][x] - after[y][x])
-                if error <= 18:
+                if error <= MAX_MATCH_ERROR:
                     bands_x.add(x * 8 // width)
                     bands_y.add((y - start) * 6 // (end - start))
-        if len(errors) < max(80, height * width * .005):
+        if len(errors) < min_edges:
             continue
         mean = sum(errors) / len(errors)
-        matched = sum(e <= 18 for e in errors) / len(errors)
+        matched = sum(e <= MAX_MATCH_ERROR for e in errors) / len(errors)
         # Require distributed structure and a strong gain over the same-position
         # comparison. Blank backgrounds or one changing caret are not evidence.
-        if (mean <= 16 and matched >= .80 and baseline / len(errors) >= 20
+        if (mean <= 16 and matched >= MIN_MATCH_FRACTION and baseline / len(errors) >= 20
                 and sum(errors) <= baseline * .40
                 and len(bands_x) >= 3 and len(bands_y) >= 3):
             candidates.append((mean, shift, matched, (end - start) / height))
@@ -196,23 +230,20 @@ def _analyze(before, after, logical_height, direction):
     return MotionResult(True, "verified", shift * scale, overlap, matched, changed, mean)
 
 
-def _convert_bitmap(data, header, root, index):
-    source, target = root / f"{index}.{header[2]}", root / f"{index}.bmp"
-    with source.open("xb") as output:
-        os.chmod(source, 0o600)
-        output.write(data)
-    result = subprocess.run(
-        ["/usr/bin/sips", "-s", "format", "bmp", str(source), "--out", str(target)],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        timeout=6, check=False)
-    if result.returncode != 0:
-        raise ValueError("decode_failed")
-    os.chmod(target, 0o600)
-    with target.open("rb") as output:
-        return _bmp(output.read(MAX_BMP_BYTES + 1))
+def _decoder_scope(decoder):
+    return ImageDecoder() if decoder is None else nullcontext(decoder)
 
 
-def exact_rgb_region_digest(image, *, viewport, roi):
+def _convert_bitmap(data, decoder):
+    data = decoder.decode(data)
+    try:
+        return _bmp(data)
+    except ValueError:
+        decoder.close(abort=True)
+        raise
+
+
+def exact_rgb_region_digest(image, *, viewport, roi, decoder=None):
     """Hash every RGB channel in the logical ROI; no sampling or tolerance.
 
     Pixel centers select the ROI. Dimensions and pixel bounds bind the digest;
@@ -221,11 +252,11 @@ def exact_rgb_region_digest(image, *, viewport, roi):
     try:
         _geometry(viewport, roi, "up")
         header = _encoded_dimensions(image)
-        with tempfile.TemporaryDirectory(prefix="handkite-scroll-") as temporary:
-            os.chmod(temporary, 0o700)
-            bitmap = _convert_bitmap(image, header, Path(temporary), 0)
-        if (bitmap.width, bitmap.height) != header[:2]:
-            raise ValueError("dimensions_changed")
+        with _decoder_scope(decoder) as worker:
+            bitmap = _convert_bitmap(image, worker)
+            if (bitmap.width, bitmap.height) != header[:2]:
+                worker.close(abort=True)
+                raise ValueError("dimensions_changed")
         sx, sy = bitmap.width / viewport[0], bitmap.height / viewport[1]
         if abs(sx - sy) > max(sx, sy) * .02:
             raise ValueError("aspect_ratio")
@@ -244,14 +275,14 @@ def exact_rgb_region_digest(image, *, viewport, roi):
             for channel in (2, 1, 0):
                 digest.update(pixels[channel::bitmap.pixel_bytes])
         return digest.hexdigest()
-    except (OSError, ValueError, TypeError, OverflowError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, TypeError, OverflowError):
         raise ValueError("invalid_region_image") from None
 
 
-def verify_vertical_motion(before, after, *, viewport, roi, direction):
+def verify_vertical_motion(before, after, *, viewport, roi, direction, decoder=None):
     """Verify content moved up/down 15..200 logical pixels inside the ROI.
 
-    Refusals are fixed labels; image bytes and temporary paths never escape.
+    Refusals are fixed labels. Image bytes never enter the result.
     An observed displacement proves neither gesture delivery nor quiescence.
     """
     try:
@@ -262,15 +293,16 @@ def verify_vertical_motion(before, after, *, viewport, roi, direction):
     except (ValueError, TypeError, OverflowError):
         return MotionResult(False, "invalid_input")
     try:
-        with tempfile.TemporaryDirectory(prefix="handkite-scroll-") as temporary:
-            os.chmod(temporary, 0o700)
-            root = Path(temporary)
+        with _decoder_scope(decoder) as worker:
             grids = []
-            for index, (data, header) in enumerate(zip((before, after), headers)):
-                bitmap = _convert_bitmap(data, header, root, index)
+            for data, header in zip((before, after), headers):
+                bitmap = _convert_bitmap(data, worker)
                 if (bitmap.width, bitmap.height) != header[:2]:
+                    worker.close(abort=True)
                     return MotionResult(False, "dimensions_changed")
                 grids.append(_grid(bitmap, viewport, roi))
+                # The grid owns its samples. Release the raster before the next decode.
+                del bitmap
             return _analyze(*grids, roi[3], direction)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+    except (OSError, ValueError):
         return MotionResult(False, "decode_failed")

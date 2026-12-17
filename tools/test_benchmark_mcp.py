@@ -1570,6 +1570,93 @@ class CleanupScrollTests(unittest.TestCase):
                 self.assertEqual(campaign.failure, "action_unconfirmed" if refused else "effect_mismatch")
                 self.assertEqual(verify.call_count, 0 if refused else 1)
 
+    def scroll_campaign(self):
+        from test_scroll_image import content, png, translated
+        before = content()
+        after = translated(before, 35)
+        original, moved = png(before)[8:], png(after)[8:]
+        region = {"viewport": [64, 320], "roi": [0, 0, 64, 320]}
+        measure, inverse = self.step(), self.step()
+        measure["expect"]["scroll"] = dict(region, direction="down")
+        inverse["expect"]["scroll"] = dict(region, direction="up")
+        settle = {"tool": "handkite_observe", "settle": 3, "settle_region": region}
+        fixture = plan()
+        fixture["cases"][2].update(measure=measure, cleanup=[inverse, settle])
+        peer = self.Peer([self.result(original), self.result(moved, action=True),
+                          self.result(moved, action=True), self.result(original),
+                          self.result(original), self.result(original)])
+        return Campaign(peer, validate_plan(fixture), 1, 0, selected_cases=["swipe"]), before, after
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO is macOS only")
+    def test_one_native_worker_for_measurement_inverse_proof_and_settle(self):
+        from scroll_image import ImageDecoder
+        campaign, _, _ = self.scroll_campaign()
+        decoder = ImageDecoder()
+        with patch("scroll_image.ImageDecoder", return_value=decoder) as start, \
+                contextlib.redirect_stdout(io.StringIO()) as report:
+            campaign.run()
+        start.assert_called_once_with()
+        self.assertIsNone(campaign.failure)
+        self.assertEqual(campaign.samples[0]["outcome"], "pass")
+        self.assertEqual(decoder._number, 6)
+        self.assertEqual(decoder._process.poll(), 0)
+        self.assertIsNone(campaign._decoder)
+        self.assertNotIn("image_bytes", report.getvalue())
+        self.assertEqual([c["tool"] for c in campaign.peer.calls], [
+            "handkite_acquire_control", "handkite_observe", "handkite_swipe", "handkite_swipe",
+            "handkite_observe", "handkite_observe", "handkite_observe", "handkite_release_control"])
+
+    def test_late_cleanup_frame_stops_and_releases_before_decoder_close(self):
+        from test_scroll_image import bmp
+        for completed, failure in ((3, "effect_mismatch"), (5, "settle_region_unavailable")):
+            with self.subTest(completed=completed), patch("scroll_image.ImageDecoder") as start:
+                campaign, before, after = self.scroll_campaign()
+                a, b = bmp(before), bmp(after)
+                decoder = start.return_value
+                decoder.decode.side_effect = [a, b, b, a, a, a][:completed] + [TimeoutError("private detail")]
+                closed_after = []
+                decoder.close.side_effect = lambda: closed_after.append(campaign.peer.calls[-1]["tool"])
+                campaign.run()
+                self.assertEqual(campaign.failure, failure)
+                self.assertEqual(decoder.decode.call_count, completed + 1)
+                self.assertEqual(closed_after, ["handkite_release_control"])
+                self.assertIsNone(campaign._decoder)
+                calls = [call["tool"] for call in campaign.peer.calls]
+                self.assertEqual(calls.count("handkite_swipe"), 2)
+                self.assertEqual(calls.count("handkite_observe"), completed - 1)
+                self.assertNotIn("private detail", repr(campaign.failure_context))
+
+    def test_failed_decoder_close_preserves_failure_and_does_not_repeat_input(self):
+        from test_scroll_image import bmp
+        for failed in (False, True):
+            with self.subTest(failed=failed), patch("scroll_image.ImageDecoder") as start, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                campaign, before, after = self.scroll_campaign()
+                a, b = bmp(before), bmp(after)
+                decoder = start.return_value
+                last = TimeoutError("private detail") if failed else a
+                decoder.decode.side_effect = [a, b, b, a, a, last]
+                decoder.close.side_effect = ValueError("private detail")
+                campaign.run()
+                self.assertEqual(campaign.failure, "settle_region_unavailable" if failed
+                                 else "scroll_verification_unavailable")
+                self.assertTrue(campaign.failure_context["decoder_close_failed"])
+                self.assertNotIn("private detail", repr(campaign.failure_context))
+                self.assertEqual(campaign.peer.calls[-1]["tool"], "handkite_release_control")
+                self.assertEqual(sum(c["tool"] == "handkite_swipe" for c in campaign.peer.calls), 2)
+                decoder.close.assert_called_once_with()
+
+    def test_unselected_scroll_does_not_retain_images_or_create_a_decoder(self):
+        peer = self.Peer([self.result(b"initial"), self.result(b"before")])
+        fixture = plan()
+        fixture["cases"][2]["measure"] = self.step()
+        campaign = Campaign(peer, fixture, 1, 0, selected_cases=["observe_tree"])
+        with patch("scroll_image.ImageDecoder") as start, contextlib.redirect_stdout(io.StringIO()):
+            campaign.run()
+        self.assertIsNone(campaign.failure)
+        self.assertNotIn("image_bytes", campaign.screen)
+        start.assert_not_called()
+
     def test_measured_scroll_remains_immediate_without_extra_observation(self):
         from scroll_image import MotionResult
         campaign, peer = self.campaign([self.result(b"immediate", action=True)], phase="measure")

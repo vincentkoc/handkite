@@ -20,7 +20,11 @@ the same unlocked app. The inverse swipe and Done are cleanup; any failure stops
 cohort without replay. Both swipe directions also need coherent content movement
 inside a fixed image region above the keyboard. A changed caret or system bar
 alone does not qualify. Image bytes stay in memory until this check and are not
-included in reports. The native image converter uses private temporary files.
+included in reports. An isolated macOS ImageIO process decodes each PNG or JPEG
+in memory. A benchmark run starts one worker on the first valid image and
+reuses it across scroll checks and region comparisons. It decodes every frame,
+including repeated images. Each image has its own six-second deadline including
+startup and transfer. A failed or late decode stops verification without a retry.
 Distinct characters avoid ambiguous matches between repeated text rows. The
 120-point gesture stays within the verifier's overlap window. This fixture
 does not prove an exact scroll distance.
@@ -55,3 +59,23 @@ Launch checks use Clock followed by Notes. No Settings action is present.
 Compare only runs using this identical plan, capture mode, case order and
 sample count. Earlier Settings-fixture timings are historical context, not a
 matched baseline for this fixture.
+
+## Time the motion check offline
+
+Run this from the repository root at each revision with the same Python
+interpreter. The synthetic grid has 975 raster rows for a 325-point region.
+The 304-row shift moves the content by 101 and one third logical points.
+
+```sh
+PYTHONPATH=tools python3 -B -m timeit -v -n 1 -r 10 \
+  -s 'from test_scroll_image import content, translated' \
+  -s 'from scroll_image import _analyze' \
+  -s 'a = content(height=975); b = translated(a, -304)' \
+  '_analyze(a, b, 325, "up")'
+```
+
+This measures only the grid comparison. The verifier checks all possible
+offsets, then scores the ones that can still match at least 80% of the edge
+pixels at full precision. Close alternatives can still make a result
+ambiguous. Image conversion, device capture and the MCP request are outside
+this timing. A faster comparison does not establish a faster swipe on USB.
