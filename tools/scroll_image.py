@@ -309,6 +309,8 @@ def verify_vertical_motion(before, after, *, viewport, roi, direction):
                 if (bitmap.width, bitmap.height) != header[:2]:
                     return MotionResult(False, "dimensions_changed")
                 grids.append(_grid(bitmap, viewport, roi))
+                # The grid owns its samples. Release the raster before the next decode.
+                del bitmap
             return _analyze(*grids, roi[3], direction)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return MotionResult(False, "decode_failed")

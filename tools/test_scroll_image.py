@@ -1,3 +1,4 @@
+import gc
 import random
 from pathlib import Path
 import subprocess
@@ -5,6 +6,7 @@ import tempfile
 import struct
 import sys
 import unittest
+import weakref
 import zlib
 from unittest.mock import patch
 
@@ -58,6 +60,25 @@ def bmp(rows, bits=24, top_down=False):
 
 
 class MotionTests(unittest.TestCase):
+    def test_first_bitmap_is_released_before_decoding_the_second(self):
+        rows = content(height=100)
+        image = png(rows)
+        decoded = []
+
+        def convert(data, header, root, index):
+            if decoded:
+                gc.collect()
+                self.assertEqual(sum(ref() is not None for ref in decoded), 0)
+            bitmap = _bmp(bmp(rows))
+            decoded.append(weakref.ref(bitmap))
+            return bitmap
+
+        with patch('scroll_image._convert_bitmap', convert):
+            result = verify_vertical_motion(image, image, viewport=(64, 100),
+                                            roi=(0, 0, 64, 100), direction='up')
+        self.assertEqual(result.reason, 'insufficient_change')
+        self.assertEqual(len(decoded), 2)
+
     def test_shift_filter_preserves_edge_union_and_inclusive_limits(self):
         # Only columns 1..5 of upper[1] and lower[2] overlap for this shift.
         # The edge at column 1 occurs in both frames and counts once.
