@@ -21,8 +21,10 @@ cohort without replay. Both swipe directions also need coherent content movement
 inside a fixed image region above the keyboard. A changed caret or system bar
 alone does not qualify. Image bytes stay in memory until this check and are not
 included in reports. An isolated macOS ImageIO process decodes each PNG or JPEG
-in memory. Each image has its own six-second deadline, including worker startup
-and transfer. A failed or late decode stops verification without a retry.
+in memory. A benchmark run starts one worker on the first valid image and
+reuses it across scroll checks and region comparisons. It decodes every frame,
+including repeated images. Each image has its own six-second deadline including
+startup and transfer. A failed or late decode stops verification without a retry.
 Distinct characters avoid ambiguous matches between repeated text rows. The
 120-point gesture stays within the verifier's overlap window. This fixture
 does not prove an exact scroll distance.

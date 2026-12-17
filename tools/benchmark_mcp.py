@@ -749,7 +749,7 @@ def settle_region(value):
     return viewport, roi
 
 
-def matches(screen, expected, previous=None):
+def matches(screen, expected, previous=None, *, decoder=None):
     if not expected:
         return True
     if screen is None:
@@ -792,8 +792,9 @@ def matches(screen, expected, previous=None):
                     and isinstance(screen.get("image_bytes"), bytes), "scroll_images_unavailable")
             try:
                 from scroll_image import verify_vertical_motion
+                options = {} if decoder is None else {"decoder": decoder}
                 motion = verify_vertical_motion(previous["image_bytes"], screen["image_bytes"],
-                                                viewport=viewport, roi=roi, direction=direction)
+                                                viewport=viewport, roi=roi, direction=direction, **options)
             except (ImportError, ValueError):
                 raise BenchError("scroll_verification_unavailable") from None
             screen["scroll_proof"] = asdict(motion)
@@ -813,6 +814,7 @@ class Campaign:
         self.lease_started = None
         self.samples = []
         self.failure = None
+        self._decoder = None
         self._failed_scroll_images = None
         self._suppress_failure_observe = False
         self.failure_kind = None
@@ -825,7 +827,7 @@ class Campaign:
         self.capture_mode = capture_mode
         self.selected_cases = select_cases(plan, selected_cases)
         self.retain_images = any("settle_region" in step or "scroll" in step.get("expect", {})
-                                 for case in plan.get("cases", [])
+                                 for case in plan.get("cases", []) if case["name"] in self.selected_cases
                                  for step in case.get("prepare", []) + [case["measure"]] + case.get("cleanup", []))
 
     def write_failed_scroll_images(self, output_prefix):
@@ -863,7 +865,7 @@ class Campaign:
 
     def _expect(self, expected, previous, call):
         failed = [key for key, value in expected.items()
-                  if not matches(self.screen, {key: value}, previous)]
+                  if not matches(self.screen, {key: value}, previous, decoder=self._decoder)]
         if "scroll_proof" in self.screen:
             call["scroll_proof"] = self.screen["scroll_proof"]
         if "scroll" in failed and self._failed_scroll_images is None:
@@ -944,8 +946,9 @@ class Campaign:
                 if region is not None:
                     try:
                         from scroll_image import exact_rgb_region_digest
+                        options = {} if self._decoder is None else {"decoder": self._decoder}
                         image_digest = exact_rgb_region_digest(
-                            self.screen.get("image_bytes"), viewport=region[0], roi=region[1])
+                            self.screen.get("image_bytes"), viewport=region[0], roi=region[1], **options)
                     except (ImportError, ValueError):
                         raise BenchError("settle_region_unavailable") from None
                 current = (self.screen["metadata"]["device"], self.screen["metadata"]["state"],
@@ -1029,10 +1032,33 @@ class Campaign:
         return call
 
     def run(self):
+        try:
+            self._run()
+        finally:
+            # Release control first, even if the worker fails to exit.
+            decoder, self._decoder = self._decoder, None
+            if decoder is not None:
+                try:
+                    decoder.close()
+                except (OSError, ValueError):
+                    self.failure = self.failure or "scroll_verification_unavailable"
+                    self.failure_kind = self.failure_kind or "input_or_unknown_failure"
+                    if self.failure_context is None:
+                        self.failure_context = {"phase": "cleanup", "case": self.case}
+                    self.failure_context["decoder_close_failed"] = True
+
+    def _run(self):
         sample = None
         trial_call_start = 0
         fixture_observed = False
         try:
+            if self.retain_images:
+                try:
+                    from scroll_image import ImageDecoder
+                except ImportError:
+                    raise BenchError("scroll_verification_unavailable") from None
+                # Starts on the first validated image. Never cache a frame.
+                self._decoder = ImageDecoder()
             self.peer.initialize()
             self.renew()
             self.step({"tool": "handkite_observe"})
