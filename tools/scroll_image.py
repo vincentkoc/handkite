@@ -20,6 +20,8 @@ MAX_DIMENSION = 8192
 MAX_BMP_BYTES = MAX_PIXELS * 4 + 4096
 MIN_SHIFT = 15
 MAX_SHIFT = 200
+MAX_MATCH_ERROR = 18
+MIN_MATCH_FRACTION = .80
 
 
 @dataclass(frozen=True)
@@ -146,6 +148,37 @@ def _edges(grid):
                   for x in range(width)) for y in range(height)]
 
 
+def _possible_shifts(upper, lower, upper_edges, lower_edges, magnitudes, min_edges):
+    """Reject only offsets that cannot reach the required edge match count."""
+    def pack(rows, table=None):
+        # The exact comparison omits the first overlapping row and column.
+        pixels = b"".join(row[1:] for row in rows[1:])
+        return int.from_bytes(pixels if table is None else pixels.translate(table), "little")
+
+    # One byte per pixel. Biased differences stay in 1..255, so whole-integer
+    # addition never carries into a neighbor. Zero is reserved for non-edges.
+    a = pack(upper, bytes(128 - v // 2 for v in range(256)))
+    b = pack(lower, bytes(v // 2 for v in range(256)))
+    a_edges, b_edges = pack(upper_edges) * 255, pack(lower_edges) * 255
+    # Halving both values maps any error <= 18 to at most 9. A difference
+    # of 19 can also pass, so score every survivor at full precision.
+    limit = (MAX_MATCH_ERROR + 1) // 2
+    classify = b"\0" + bytes(1 if abs(v - 128) <= limit else 2 for v in range(1, 256))
+    stride = len(upper[0]) - 1
+    size = (len(upper) - 1) * stride
+    possible = []
+    for magnitude in magnitudes:
+        skip = magnitude * stride
+        edges = a_edges | (b_edges >> (8 * skip))
+        delta = (a + (b >> (8 * skip))) & edges
+        labels = delta.to_bytes(size, "little")[:size - skip].translate(classify)
+        hits = labels.count(1)
+        count = hits + labels.count(2)
+        if count >= min_edges and hits / count >= MIN_MATCH_FRACTION:
+            possible.append(magnitude)
+    return possible
+
+
 def _analyze(before, after, logical_height, direction):
     """Pure bounded math on equal, at-most 1600 x 64 grayscale grids."""
     height, width = len(before), len(before[0])
@@ -157,8 +190,11 @@ def _analyze(before, after, logical_height, direction):
     candidates = []
     scale = logical_height / height
     sign = -1 if direction == "up" else 1
-    for magnitude in range(math.ceil(MIN_SHIFT / scale),
-                           min(math.floor(MAX_SHIFT / scale), height // 2) + 1):
+    magnitudes = range(math.ceil(MIN_SHIFT / scale),
+                       min(math.floor(MAX_SHIFT / scale), height // 2) + 1)
+    min_edges = max(80, height * width * .005)
+    aligned = (after, before, ae, be) if sign < 0 else (before, after, be, ae)
+    for magnitude in _possible_shifts(*aligned, magnitudes, min_edges):
         shift = sign * magnitude
         start, end = max(0, shift), min(height, height + shift)
         errors = []
@@ -172,16 +208,16 @@ def _analyze(before, after, logical_height, direction):
                 error = abs(before[source][x] - after[y][x])
                 errors.append(error)
                 baseline += abs(before[y][x] - after[y][x])
-                if error <= 18:
+                if error <= MAX_MATCH_ERROR:
                     bands_x.add(x * 8 // width)
                     bands_y.add((y - start) * 6 // (end - start))
-        if len(errors) < max(80, height * width * .005):
+        if len(errors) < min_edges:
             continue
         mean = sum(errors) / len(errors)
-        matched = sum(e <= 18 for e in errors) / len(errors)
+        matched = sum(e <= MAX_MATCH_ERROR for e in errors) / len(errors)
         # Require distributed structure and a strong gain over the same-position
         # comparison. Blank backgrounds or one changing caret are not evidence.
-        if (mean <= 16 and matched >= .80 and baseline / len(errors) >= 20
+        if (mean <= 16 and matched >= MIN_MATCH_FRACTION and baseline / len(errors) >= 20
                 and sum(errors) <= baseline * .40
                 and len(bands_x) >= 3 and len(bands_y) >= 3):
             candidates.append((mean, shift, matched, (end - start) / height))

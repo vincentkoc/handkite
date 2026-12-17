@@ -8,7 +8,7 @@ import unittest
 import zlib
 from unittest.mock import patch
 
-from scroll_image import (_analyze, _bmp, _encoded_dimensions, _grid,
+from scroll_image import (_analyze, _bmp, _encoded_dimensions, _grid, _possible_shifts,
                           verify_vertical_motion, exact_rgb_region_digest)
 
 
@@ -28,6 +28,11 @@ def content(width=64, height=320):
 def translated(rows, shift):
     return [rows[y - shift] if 0 <= y - shift < len(rows) else bytes([240] * len(rows[0]))
             for y in range(len(rows))]
+
+
+def stripes(height):
+    return [bytes(200 * ((x + bit) % 2) for x in range(64))
+            for bit in random.Random(52).choices([0, 1], k=height)]
 
 
 def png(rows):
@@ -53,6 +58,53 @@ def bmp(rows, bits=24, top_down=False):
 
 
 class MotionTests(unittest.TestCase):
+    def test_shift_filter_preserves_edge_union_and_inclusive_limits(self):
+        # Only columns 1..5 of upper[1] and lower[2] overlap for this shift.
+        # The edge at column 1 occurs in both frames and counts once.
+        dark, light, all_edges = bytes(6), bytes([255] * 6), bytes([1] * 6)
+        upper = [dark, bytes([0, 0, 18, 237, 255, 0]), light]
+        lower = [light, light, bytes([255, 18, 0, 255, 237, 255])]
+        ue = [all_edges, bytes([1, 1, 0, 1, 1, 0]), all_edges]
+        le = [all_edges, all_edges, bytes([1, 1, 1, 0, 0, 1])]
+        self.assertEqual(_possible_shifts(upper, lower, ue, le, [1], 5), [1])
+        self.assertEqual(_possible_shifts(upper, lower, ue, le, [1], 6), [])
+        lower[2] = bytes([255, 20, 0, 255, 237, 255])
+        self.assertEqual(_possible_shifts(upper, lower, ue, le, [1], 5), [])
+
+    def test_filtered_scores_match_exhaustive_search(self):
+        before = content(height=120)
+        repeated = before[:30] * 4
+        for direction, sign in (('up', -1), ('down', 1)):
+            for rows, shift in ((before, 15), (before, 60), (repeated, 20)):
+                after = translated(rows, shift * sign)
+                with self.subTest(direction=direction, shift=shift):
+                    with patch('scroll_image._possible_shifts', return_value=range(15, 61)):
+                        expected = _analyze(rows, after, 120, direction)
+                    self.assertEqual(_analyze(rows, after, 120, direction), expected)
+
+    def test_half_intensity_match_still_requires_full_precision(self):
+        # Every column is an edge. Both errors halve to 9, but 13 misses
+        # out of 63 columns put the exact match fraction below 80 percent.
+        before = stripes(120)
+        for error, reason in ((18, 'verified'), (19, 'no_coherent_translation')):
+            after = translated(before, -30)
+            after[:90] = [bytes(v + error if 1 <= x <= 13 else v for x, v in enumerate(row))
+                          for row in after[:90]]
+            self.assertEqual(_analyze(before, after, 120, 'up').reason, reason)
+
+    def test_runner_up_at_match_limit_still_makes_motion_ambiguous(self):
+        before = (stripes(30) * 5)[:121]
+        for direction, shift in (('up', -20), ('down', 20)):
+            after = translated(before, shift)
+            # 19 of 100 rows miss at 20 pixels, 14 of 70 at 50 pixels.
+            # The second alignment still qualifies at exactly 80 percent.
+            for n in range(5, 96, 5):
+                y = n if shift < 0 else len(before) - n
+                after[y] = bytes(v + 20 for v in after[y])
+            with self.subTest(direction=direction):
+                self.assertEqual(_analyze(before, after, 121, direction).reason,
+                                 'ambiguous_translation')
+
     def test_translation_both_directions_and_scaled_pixels(self):
         before = content()
         for shift, direction in ((-40, 'up'), (35, 'down')):
@@ -113,7 +165,8 @@ class MotionTests(unittest.TestCase):
         for shift in (-5, -220):
             self.assertFalse(_analyze(before, translated(before, shift), 600, 'up').verified)
         repeated = content(height=80) * 4
-        self.assertFalse(_analyze(repeated, translated(repeated, -40), 320, 'up').verified)
+        self.assertEqual(_analyze(repeated, translated(repeated, -40), 320, 'up').reason,
+                         'ambiguous_translation')
 
     def test_one_narrow_moving_object_is_not_content_scroll(self):
         before = [bytes([240] * 64) for _ in range(320)]

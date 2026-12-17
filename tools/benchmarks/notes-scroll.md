@@ -55,3 +55,23 @@ Launch checks use Clock followed by Notes. No Settings action is present.
 Compare only runs using this identical plan, capture mode, case order and
 sample count. Earlier Settings-fixture timings are historical context, not a
 matched baseline for this fixture.
+
+## Time the motion check offline
+
+Run this from the repository root at each revision with the same Python
+interpreter. The synthetic grid has 975 raster rows for a 325-point region.
+The 304-row shift moves the content by 101 and one third logical points.
+
+```sh
+PYTHONPATH=tools python3 -B -m timeit -v -n 1 -r 10 \
+  -s 'from test_scroll_image import content, translated' \
+  -s 'from scroll_image import _analyze' \
+  -s 'a = content(height=975); b = translated(a, -304)' \
+  '_analyze(a, b, 325, "up")'
+```
+
+This measures only the grid comparison. The verifier checks all possible
+offsets, then scores the ones that can still match at least 80% of the edge
+pixels at full precision. Close alternatives can still make a result
+ambiguous. Image conversion, device capture and the MCP request are outside
+this timing. A faster comparison does not establish a faster swipe on USB.
