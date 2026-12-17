@@ -8,11 +8,11 @@ import sys
 import unittest
 import weakref
 import zlib
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from scroll_image import (MAX_BMP_BYTES, _analyze, _bmp, _encoded_dimensions, _grid,
-                          _possible_shifts, _read_bitmap, verify_vertical_motion,
-                          exact_rgb_region_digest)
+import _scroll_decoder as codec
+from scroll_image import (ImageDecoder, MAX_BMP_BYTES, _analyze, _bmp, _encoded_dimensions,
+                          _grid, _possible_shifts, verify_vertical_motion, exact_rgb_region_digest)
 
 
 def content(width=64, height=320):
@@ -60,13 +60,131 @@ def bmp(rows, bits=24, top_down=False):
                           1, bits, 0, len(data), 0, 0, 0, 0) + data)
 
 
+class DecoderTests(unittest.TestCase):
+    def worker(self, replies):
+        decoder = ImageDecoder()
+        decoder._channel, decoder._process = Mock(), Mock()
+        decoder._channel.recv.side_effect = replies
+        self.addCleanup(decoder.close)
+        return decoder
+
+    def test_bounded_replies_reject_short_oversized_and_stale_frames(self):
+        size = struct.pack('>I', 54)
+        for parts in ([struct.pack('>I', MAX_BMP_BYTES + 1)], [struct.pack('>I', 53)],
+                      [size[:2], b''], [size, bytes(53), b''], [size, bytes(54), b''],
+                      [size, bytes(54), struct.pack('>I', 1)]):
+            with self.subTest(lengths=list(map(len, parts))):
+                decoder = self.worker(parts)
+                with self.assertRaises(ValueError):
+                    decoder.decode(b'frame')
+                self.assertEqual(decoder._channel.recv.call_count, len(parts))
+                decoder._channel.close.assert_called_once()
+                with self.assertRaises(ValueError):
+                    decoder.decode(b'next')
+                self.assertEqual(decoder._channel.sendall.call_count, 2)
+
+    def test_each_image_gets_one_deadline_including_partial_reads(self):
+        now = 0
+        size = struct.pack('>I', 54)
+        replies = iter([size, bytes(54), bytes(4), size, bytes(1), bytes(53), struct.pack('>I', 1)])
+
+        def receive(limit):
+            nonlocal now
+            now += 1.5
+            data = next(replies)
+            self.assertLessEqual(len(data), limit)
+            return data
+
+        decoder = self.worker(receive)
+        decoder._process.wait.side_effect = [subprocess.TimeoutExpired('worker', 0), None]
+        with patch.object(codec, 'time') as clock:
+            clock.monotonic.side_effect = lambda: now
+            self.assertEqual(decoder.decode(b'one'), bytes(54))
+            self.assertEqual(now, 4.5)
+            # The next frame starts with a fresh six seconds, but even its
+            # final sequence marker has to arrive before that same deadline.
+            with self.assertRaises(TimeoutError):
+                decoder.decode(b'two')
+        self.assertEqual([call.args[0] for call in decoder._channel.settimeout.call_args_list],
+                         [6, 6, 6, 4.5, 3, 6, 6, 6, 4.5, 3, 1.5])
+        decoder._process.kill.assert_called_once_with()
+        self.assertEqual(decoder._process.wait.call_count, 2)
+        decoder.close()
+        decoder._channel.close.assert_called_once()
+
+    def test_worker_startup_counts_against_first_deadline(self):
+        with ImageDecoder() as decoder, patch.object(codec, 'time') as clock:
+            clock.monotonic.side_effect = [10, 16]
+            with patch.object(codec.subprocess, 'Popen') as start:
+                with self.assertRaises(TimeoutError):
+                    decoder.decode(b'first')
+                start.assert_called_once()
+                self.assertEqual(decoder._channel.fileno(), -1)
+                start.return_value.wait.assert_called_once_with(timeout=0)
+
+    def test_reaping_is_bounded_even_if_channel_close_fails(self):
+        decoder = self.worker([])
+        decoder._channel.close.side_effect = OSError('private detail')
+        decoder._process.wait.side_effect = subprocess.TimeoutExpired('worker', .5)
+        with self.assertRaisesRegex(ValueError, '^decode_failed$'):
+            decoder.close()
+        decoder._process.kill.assert_called_once_with()
+        self.assertEqual([call.kwargs for call in decoder._process.wait.call_args_list],
+                         [{'timeout': .5}, {'timeout': .5}])
+
+    def test_bad_bitmap_or_mismatched_dimensions_retire_a_shared_worker(self):
+        image = png(content())
+        for data in (bytes(54), bmp(content(height=100))):
+            for method in ('motion', 'settle'):
+                decoder = self.worker([struct.pack('>I', len(data)), data, bytes(4)])
+                region = dict(viewport=(64, 320), roi=(0, 0, 64, 320), decoder=decoder)
+                if method == 'motion':
+                    result = verify_vertical_motion(image, image, direction='up', **region)
+                    self.assertEqual(result.reason, 'decode_failed' if len(data) == 54
+                                     else 'dimensions_changed')
+                else:
+                    with self.assertRaisesRegex(ValueError, '^invalid_region_image$'):
+                        exact_rgb_region_digest(image, **region)
+                decoder._process.wait.assert_called_once_with(timeout=0)
+                with self.assertRaises(ValueError):
+                    decoder.decode(image)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'ImageIO is macOS only')
+    def test_native_decoder_reuses_process_but_decodes_every_frame_and_reaps(self):
+        rows = content()
+        before, after = png(rows), png(translated(rows, -40))
+        region = dict(viewport=(64, 320), roi=(0, 0, 64, 320))
+        with ImageDecoder() as decoder:
+            self.assertIsNone(decoder._process)
+            reference = exact_rgb_region_digest(before, decoder=decoder, **region)
+            child = decoder._process
+            result = verify_vertical_motion(before, after, decoder=decoder, direction='up', **region)
+            self.assertEqual(result.shift_y, -40)
+            self.assertEqual(reference, exact_rgb_region_digest(before, decoder=decoder, **region))
+            self.assertIs(decoder._process, child)
+            self.assertEqual(decoder._number, 4)
+        self.assertEqual(child.poll(), 0)
+        with self.assertRaises(ValueError):
+            decoder.decode(after)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'ImageIO is macOS only')
+    def test_native_truncated_second_frame_refuses_and_closes_session(self):
+        data = png(content())
+        with ImageDecoder() as decoder:
+            result = verify_vertical_motion(data, data[:33], viewport=(64, 320),
+                                            roi=(0, 0, 64, 320), direction='down', decoder=decoder)
+            self.assertEqual(result.reason, 'decode_failed')
+            self.assertIsNotNone(decoder._process.poll())
+            self.assertEqual(decoder._number, 1)
+
+
 class MotionTests(unittest.TestCase):
     def test_first_bitmap_is_released_before_decoding_the_second(self):
         rows = content(height=100)
         image = png(rows)
         decoded = []
 
-        def convert(data, header, root, index):
+        def convert(data, decoder):
             if decoded:
                 gc.collect()
                 self.assertEqual(sum(ref() is not None for ref in decoded), 0)
@@ -227,27 +345,6 @@ class MotionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 _bmp(data)
 
-    def test_bitmap_read_uses_file_size_and_checks_for_trailing_data(self):
-        data = bmp(content(height=100))
-        with tempfile.TemporaryFile() as output:
-            output.write(data)
-            output.seek(0)
-            with patch.object(output, 'read', wraps=output.read) as read:
-                self.assertEqual(_read_bitmap(output), _bmp(data))
-                read.assert_called_once_with(len(data) + 1)
-            for size in (len(data) - 1, len(data) + 1):
-                output.seek(0)
-                with self.subTest(size=size), patch('scroll_image.os.fstat') as status:
-                    status.return_value.st_size = size
-                    with self.assertRaisesRegex(ValueError, '^bmp_size$'):
-                        _read_bitmap(output)
-            output.seek(0)
-            with patch('scroll_image.os.fstat') as status:
-                status.return_value.st_size = MAX_BMP_BYTES + 1
-                with self.assertRaisesRegex(ValueError, '^bmp_header$'):
-                    _read_bitmap(output)
-                self.assertEqual(output.tell(), 0)
-
     def test_roi_excludes_stationary_chrome_and_maps_scaled_pixels(self):
         before = content(height=320)
         after = translated(before, -40)
@@ -313,7 +410,7 @@ class MotionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '^invalid_region_image$'):
                 exact_rgb_region_digest(image, viewport=(64, 320), roi=(0, 0, 64, 320))
 
-    @unittest.skipUnless(sys.platform == 'darwin', 'native sips is macOS only')
+    @unittest.skipUnless(sys.platform == 'darwin', 'ImageIO is macOS only')
     def test_native_exact_region_ignores_only_pixels_outside_roi(self):
         rows = [bytes([100] * 128) for _ in range(240)]
         original = png(rows)
@@ -332,7 +429,7 @@ class MotionTests(unittest.TestCase):
                  dict(viewport=(64, 320), roi=(0, -1, 64, 320), direction='up'),
                  dict(viewport=(64, 320), roi=(0, 0, 64, 320), direction='left'),
                  dict(viewport=(64, float('nan')), roi=(0, 0, 64, 320), direction='up')]
-        with patch('scroll_image.subprocess.run') as run:
+        with patch.object(codec.subprocess, 'Popen') as run:
             for args in cases:
                 self.assertEqual(verify_vertical_motion(valid, valid, **args).reason, 'invalid_input')
             self.assertEqual(verify_vertical_motion(b'junk', valid, viewport=(64, 320),
@@ -350,7 +447,7 @@ class MotionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 _encoded_dimensions(data)
 
-    @unittest.skipUnless(sys.platform == 'darwin', 'native sips is macOS only')
+    @unittest.skipUnless(sys.platform == 'darwin', 'ImageIO is macOS only')
     def test_native_png_conversion_and_translation(self):
         before = content()
         result = verify_vertical_motion(png(before), png(translated(before, -40)),
@@ -375,21 +472,37 @@ class MotionTests(unittest.TestCase):
                                             roi=(0, 0, 64, 320), direction='down')
         self.assertTrue(result.verified, result)
         self.assertEqual(result.shift_y, 35)
+        # EXIF orientation 6 rotates a non-square image by 90 degrees.
+        # The resulting dimensions must still agree with the encoded header.
+        exif = (b'Exif\0\0II*\0\x08\0\0\0\x01\0' + struct.pack('<HHII', 0x112, 3, 1, 6)
+                + bytes(4))
+        marker = b'\xff\xe1' + struct.pack('>H', len(exif) + 2) + exif
+        rotated = encoded[0][:2] + marker + encoded[0][2:]
+        result = verify_vertical_motion(rotated, encoded[1], viewport=(64, 320),
+                                        roi=(0, 0, 64, 320), direction='down')
+        self.assertEqual(result.reason, 'dimensions_changed')
+        with self.assertRaisesRegex(ValueError, '^invalid_region_image$'):
+            exact_rgb_region_digest(rotated, viewport=(64, 320), roi=(0, 0, 64, 320))
 
-    def test_native_decode_failure_and_timeout_have_fixed_results(self):
-        valid = png(content())
-        for outcome in (subprocess.CompletedProcess([], 1),
-                        subprocess.TimeoutExpired('private-command', 6)):
-            with patch('scroll_image.subprocess.run') as run:
-                if isinstance(outcome, Exception):
-                    run.side_effect = outcome
-                else:
-                    run.return_value = outcome
-                result = verify_vertical_motion(valid, valid, viewport=(64, 320),
-                                                roi=(0, 0, 64, 320), direction='up')
+    def test_decode_failure_and_timeout_have_fixed_results_without_retry(self):
+        rows = content()
+        valid = png(rows)
+        region = dict(viewport=(64, 320), roi=(0, 0, 64, 320))
+        for error in (BrokenPipeError('private detail'), TimeoutError('private detail'),
+                      ValueError('private detail')):
+            for accepted in ([], [bmp(rows)]):
+                decoder = Mock()
+                decoder.decode.side_effect = accepted + [error]
+                result = verify_vertical_motion(valid, valid, decoder=decoder, direction='up', **region)
                 self.assertEqual(result.reason, 'decode_failed')
                 self.assertFalse(result.verified)
                 self.assertNotIn('private', repr(result))
+                self.assertEqual(decoder.decode.call_count, len(accepted) + 1)
+            decoder = Mock()
+            decoder.decode.side_effect = error
+            with self.assertRaisesRegex(ValueError, '^invalid_region_image$'):
+                exact_rgb_region_digest(valid, decoder=decoder, **region)
+            decoder.decode.assert_called_once_with(valid)
 
 
 if __name__ == '__main__':
