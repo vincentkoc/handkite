@@ -234,6 +234,17 @@ def _analyze(before, after, logical_height, direction):
     return MotionResult(True, "verified", shift * scale, overlap, matched, changed, mean)
 
 
+def _read_bitmap(output):
+    # A read sized to the global limit can allocate it even for a small file.
+    size = os.fstat(output.fileno()).st_size
+    if not 0 <= size <= MAX_BMP_BYTES:
+        raise ValueError("bmp_header")
+    data = output.read(size + 1)
+    if len(data) != size:
+        raise ValueError("bmp_size")
+    return _bmp(data)
+
+
 def _convert_bitmap(data, header, root, index):
     source, target = root / f"{index}.{header[2]}", root / f"{index}.bmp"
     with source.open("xb") as output:
@@ -247,7 +258,7 @@ def _convert_bitmap(data, header, root, index):
         raise ValueError("decode_failed")
     os.chmod(target, 0o600)
     with target.open("rb") as output:
-        return _bmp(output.read(MAX_BMP_BYTES + 1))
+        return _read_bitmap(output)
 
 
 def exact_rgb_region_digest(image, *, viewport, roi):

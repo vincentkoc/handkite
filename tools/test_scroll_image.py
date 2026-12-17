@@ -10,8 +10,9 @@ import weakref
 import zlib
 from unittest.mock import patch
 
-from scroll_image import (_analyze, _bmp, _encoded_dimensions, _grid, _possible_shifts,
-                          verify_vertical_motion, exact_rgb_region_digest)
+from scroll_image import (MAX_BMP_BYTES, _analyze, _bmp, _encoded_dimensions, _grid,
+                          _possible_shifts, _read_bitmap, verify_vertical_motion,
+                          exact_rgb_region_digest)
 
 
 def content(width=64, height=320):
@@ -225,6 +226,27 @@ class MotionTests(unittest.TestCase):
         for data in variants:
             with self.assertRaises(ValueError):
                 _bmp(data)
+
+    def test_bitmap_read_uses_file_size_and_checks_for_trailing_data(self):
+        data = bmp(content(height=100))
+        with tempfile.TemporaryFile() as output:
+            output.write(data)
+            output.seek(0)
+            with patch.object(output, 'read', wraps=output.read) as read:
+                self.assertEqual(_read_bitmap(output), _bmp(data))
+                read.assert_called_once_with(len(data) + 1)
+            for size in (len(data) - 1, len(data) + 1):
+                output.seek(0)
+                with self.subTest(size=size), patch('scroll_image.os.fstat') as status:
+                    status.return_value.st_size = size
+                    with self.assertRaisesRegex(ValueError, '^bmp_size$'):
+                        _read_bitmap(output)
+            output.seek(0)
+            with patch('scroll_image.os.fstat') as status:
+                status.return_value.st_size = MAX_BMP_BYTES + 1
+                with self.assertRaisesRegex(ValueError, '^bmp_header$'):
+                    _read_bitmap(output)
+                self.assertEqual(output.tell(), 0)
 
     def test_roi_excludes_stationary_chrome_and_maps_scaled_pixels(self):
         before = content(height=320)
