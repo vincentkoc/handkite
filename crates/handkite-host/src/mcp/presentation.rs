@@ -32,6 +32,7 @@ pub(super) struct Options {
     pub tree_format: TreeFormat,
     pub image: ImageMode,
     pub since_revision: Option<Revision>,
+    pub multi_splice: bool,
 }
 
 #[derive(Deserialize)]
@@ -47,6 +48,8 @@ struct UncheckedOptions {
     pub image: Option<ImageMode>,
     #[serde(default, deserialize_with = "present_revision")]
     pub since_revision: Option<Revision>,
+    #[serde(default)]
+    multi_splice: bool,
 }
 
 impl TryFrom<UncheckedOptions> for Options {
@@ -74,7 +77,11 @@ impl TryFrom<UncheckedOptions> for Options {
         {
             return Err("tree omission requires an image without a delta baseline");
         }
+        if value.multi_splice && matches!(tree_format, TreeFormat::Elements | TreeFormat::Omit) {
+            return Err("multi_splice requires a text tree");
+        }
         Ok(Self {
+            multi_splice: value.multi_splice,
             capture: value.capture,
             targets: value.targets,
             tree_format,
@@ -110,6 +117,8 @@ pub(super) fn schema() -> Value {
             "description":"elements returns visible nodes with session-local ids and optional added/removed/changed deltas. Response presentation only; internal checks retain the full capture. omit returns an image only and requires image=always without since_revision."},
         "image":{"type":"string","enum":["always","omit","changed"],
             "description":"Include, explicitly omit, or omit an identical acknowledged image. Does not skip internal capture."},
+        "multi_splice":{"type":"boolean","default":false,
+            "description":"Accept accessibility_tree_delta.splices for full, compact or outline trees. Apply in reverse order using zero-based lines of the acknowledged base, retaining line endings. Single splices and full responses remain possible."},
         "since_revision":{"type":"integer","minimum":0,"maximum":u64::MAX,
             "description":"Last response revision actually received in this session. Enables smaller tree deltas; unavailable baselines return a full tree."}
     }})
@@ -249,7 +258,8 @@ impl Cache {
             image_known: include_image || options.image == ImageMode::Changed,
         });
         if options.since_revision.is_some() {
-            let patch = baseline.and_then(|last| line_delta(&last.tree, tree, last.revision));
+            let patch = baseline
+                .and_then(|last| line_delta(&last.tree, tree, last.revision, options.multi_splice));
             if let Some(patch) = patch {
                 let mut delta = payload.clone();
                 delta.as_object_mut().unwrap().remove("accessibility_tree");
@@ -292,7 +302,7 @@ fn encoded_text_len(payload: &Value) -> usize {
         .len()
 }
 
-fn line_delta(before: &str, after: &str, revision: Revision) -> Option<Value> {
+fn line_delta(before: &str, after: &str, revision: Revision, multi_splice: bool) -> Option<Value> {
     let before: Vec<_> = before
         .split_inclusive('\n')
         .take(MAX_DELTA_LINES + 1)
@@ -315,9 +325,50 @@ fn line_delta(before: &str, after: &str, revision: Revision) -> Option<Value> {
         .zip(after[prefix..].iter().rev())
         .take_while(|(a, b)| a == b)
         .count();
-    Some(json!({"base_revision":revision,"start_line":prefix,
+    let single = json!({"base_revision":revision,"start_line":prefix,
         "delete_lines":before.len() - prefix - suffix,
-        "insert":after[prefix..after.len()-suffix].concat()}))
+        "insert":after[prefix..after.len()-suffix].concat()});
+    if multi_splice
+        && before.len() == after.len()
+        && let Some(patch) =
+            aligned_splices(&before, &after, prefix..after.len() - suffix, revision)
+        && encoded_text_len(&patch) < encoded_text_len(&single)
+    {
+        return Some(patch);
+    }
+    Some(single)
+}
+
+fn aligned_splices(
+    before: &[&str],
+    after: &[&str],
+    range: std::ops::Range<usize>,
+    revision: Revision,
+) -> Option<Value> {
+    const MAX_SPLICES: usize = 32;
+    let mut runs = Vec::new();
+    let mut i = range.start;
+    while i < range.end {
+        if before[i] == after[i] {
+            i += 1;
+            continue;
+        }
+        if runs.len() == MAX_SPLICES {
+            return None;
+        }
+        let start = i;
+        while i < range.end && before[i] != after[i] {
+            i += 1;
+        }
+        runs.push(start..i);
+    }
+    if runs.len() < 2 {
+        return None;
+    }
+    let splices: Vec<_> = runs.into_iter().map(|run| {
+        json!({"start_line":run.start, "delete_lines":run.len(), "insert":after[run].concat()})
+    }).collect();
+    Some(json!({"base_revision":revision, "splices":splices}))
 }
 
 #[cfg(test)]

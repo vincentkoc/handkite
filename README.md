@@ -353,6 +353,21 @@ serialized text is smaller; unchanged images are omitted only when that same
 acknowledged baseline has a known image. State, app, device or format changes,
 device errors, limits and missing baselines cause a full-tree response with a fixed
 `tree_delta_reset` reason. One tree of at most 1 MiB is retained per connection.
+
+Clients that support several replacements can request `"multi_splice":true`
+with full, compact or outline trees. When separated edits preserve the line
+count, the server may send a smaller `accessibility_tree_delta` like this one.
+
+```json
+{"base_revision":42,"splices":[{"start_line":1,"delete_lines":1,"insert":"new title\n"},{"start_line":87,"delete_lines":1,"insert":"new footer\n"}]}
+```
+
+Check the base revision first. Apply these non-overlapping edits from last to
+first against the original line numbers and publish the new tree only after
+all edits succeed. Keep accepting a single splice or full tree. The server
+considers at most 32 changed runs and compares escaped MCP text sizes.
+Without this option the response format stays unchanged.
+
 Omit `since_revision` after losing context, reconnecting, or changing formats.
 These options also work inside an action's `response` object. They do not change
 `expected_revision`, action admission, internal capture work or device latency.
