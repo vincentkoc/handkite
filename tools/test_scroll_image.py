@@ -132,6 +132,25 @@ class DecoderTests(unittest.TestCase):
         self.assertEqual([call.kwargs for call in decoder._process.wait.call_args_list],
                          [{'timeout': .5}, {'timeout': .5}])
 
+    def test_scope_exit_reaps_a_late_child_without_retrying_the_image(self):
+        late = subprocess.TimeoutExpired('worker', .5)
+        decoder = self.worker([b''])
+        child = decoder._process
+        child.returncode = None
+        child.wait.side_effect = [late, late, -9]
+        with decoder:
+            with self.assertRaisesRegex(ValueError, '^decode_failed$'):
+                decoder.decode(b'first')
+            with self.assertRaisesRegex(ValueError, '^invalid_image_request$'):
+                decoder.decode(b'next')
+        child.returncode = -9
+        decoder.close()
+        child.kill.assert_called_once_with()
+        decoder._channel.close.assert_called_once_with()
+        self.assertEqual(decoder._channel.sendall.call_count, 2)
+        self.assertEqual([call.kwargs for call in child.wait.call_args_list],
+                         [{'timeout': 0}, {'timeout': .5}, {'timeout': .5}])
+
     def test_bad_bitmap_or_mismatched_dimensions_retire_a_shared_worker(self):
         image = png(content())
         for data in (bytes(54), bmp(content(height=100))):

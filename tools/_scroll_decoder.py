@@ -99,6 +99,10 @@ class ImageDecoder:
 
     def close(self, *, abort=False):
         if self._closed:
+            # A frame can fail while the killed child is still exiting.
+            # Reap it at scope exit without reopening the channel or resending.
+            if self._process is not None and self._process.returncode is None:
+                self._wait_for_exit()
             return
         self._closed = True
         try:
@@ -113,10 +117,13 @@ class ImageDecoder:
             self._process.wait(timeout=0 if abort else .5)
         except subprocess.TimeoutExpired:
             self._process.kill()
-            try:
-                self._process.wait(timeout=.5)
-            except subprocess.TimeoutExpired:
-                raise ValueError("decode_failed") from None
+            self._wait_for_exit()
+
+    def _wait_for_exit(self):
+        try:
+            self._process.wait(timeout=.5)
+        except subprocess.TimeoutExpired:
+            raise ValueError("decode_failed") from None
 
 
 def _image_io():
