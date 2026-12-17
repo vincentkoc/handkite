@@ -64,7 +64,16 @@ class DecoderTests(unittest.TestCase):
     def worker(self, replies):
         decoder = ImageDecoder()
         decoder._channel, decoder._process = Mock(), Mock()
-        decoder._channel.recv.side_effect = replies
+        if not callable(replies):
+            chunks = iter(replies)
+
+        def receive(buffer):
+            chunk = replies(len(buffer)) if callable(replies) else next(chunks)
+            self.assertLessEqual(len(chunk), len(buffer))
+            buffer[:len(chunk)] = chunk
+            return len(chunk)
+
+        decoder._channel.recv_into.side_effect = receive
         self.addCleanup(decoder.close)
         return decoder
 
@@ -77,11 +86,45 @@ class DecoderTests(unittest.TestCase):
                 decoder = self.worker(parts)
                 with self.assertRaises(ValueError):
                     decoder.decode(b'frame')
-                self.assertEqual(decoder._channel.recv.call_count, len(parts))
+                self.assertEqual(decoder._channel.recv_into.call_count, len(parts))
                 decoder._channel.close.assert_called_once()
                 with self.assertRaises(ValueError):
                     decoder.decode(b'next')
                 self.assertEqual(decoder._channel.sendall.call_count, 2)
+
+    def test_partial_replies_fill_exact_immutable_frames_without_read_ahead(self):
+        size = struct.pack('>I', 55)
+        replies = iter([size[:1], size[1:], b'a' * 15, b'b' * 40, bytes(4),
+                        size, b'c' * 55, struct.pack('>I', 1)])
+        requested = []
+
+        def receive(limit):
+            requested.append(limit)
+            return next(replies)
+
+        decoder = self.worker(receive)
+        first = decoder.decode(b'one')
+        second = decoder.decode(b'two')
+        self.assertIsInstance(first, bytes)
+        self.assertEqual(first, b'a' * 15 + b'b' * 40)
+        self.assertEqual(second, b'c' * 55)
+        self.assertEqual(requested, [4, 3, 55, 40, 4, 4, 55, 4])
+
+    def test_another_thread_cannot_consume_the_outstanding_reply(self):
+        from concurrent.futures import ThreadPoolExecutor
+        replies = iter([struct.pack('>I', 54), bytes(54), bytes(4)])
+
+        def receive(limit):
+            if limit == 54:
+                with self.assertRaisesRegex(ValueError, '^invalid_image_request$'):
+                    pool.submit(decoder.decode, b'other').result(timeout=1)
+            return next(replies)
+
+        decoder = self.worker(receive)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            self.assertEqual(decoder.decode(b'owner'), bytes(54))
+        self.assertEqual(decoder._channel.sendall.call_count, 2)
+        self.assertEqual(decoder._number, 1)
 
     def test_each_image_gets_one_deadline_including_partial_reads(self):
         now = 0

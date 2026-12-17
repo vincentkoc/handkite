@@ -36,16 +36,25 @@ def _remaining(deadline):
     return remaining
 
 
-def _read(channel, size, deadline):
-    data = io.BytesIO()
-    while size:
-        channel.settimeout(_remaining(deadline))
-        part = channel.recv(min(size, 128 * 1024))
-        if not part:
-            raise ValueError("short_image_reply")
-        data.write(part)
-        size -= len(part)
-    return data.getvalue()
+class _Reply(io.RawIOBase):
+    """Fill the caller's buffer directly, with one deadline across all reads."""
+
+    def __init__(self, channel, deadline):
+        self.channel, self.deadline = channel, deadline
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        self.channel.settimeout(_remaining(self.deadline))
+        return self.channel.recv_into(buffer)
+
+
+def _read(reply, size):
+    data = reply.read(size)
+    if len(data) != size:
+        raise ValueError("short_image_reply")
+    return data
 
 
 class ImageDecoder:
@@ -86,12 +95,16 @@ class ImageDecoder:
             channel.sendall(_WORD.pack(len(image)))
             channel.settimeout(_remaining(deadline))
             channel.sendall(image)
-            size, = _WORD.unpack(_read(channel, _WORD.size, deadline))
-            if not 54 <= size <= MAX_BMP_BYTES:
-                raise ValueError("bmp_size")
-            data = _read(channel, size, deadline)
-            # Accept only a complete response to this frame, in order.
-            number, = _WORD.unpack(_read(channel, _WORD.size, deadline))
+            # A one-byte buffer makes every field an exact multiple of the
+            # buffer size. Read into the result without rounding up or reading
+            # ahead into a payload whose length has not yet been checked.
+            with io.BufferedReader(_Reply(channel, deadline), buffer_size=1) as reply:
+                size, = _WORD.unpack(_read(reply, _WORD.size))
+                if not 54 <= size <= MAX_BMP_BYTES:
+                    raise ValueError("bmp_size")
+                data = _read(reply, size)
+                # Accept only a complete response to this frame, in order.
+                number, = _WORD.unpack(_read(reply, _WORD.size))
             _remaining(deadline)
             if number != self._number:
                 raise ValueError("image_sequence")
