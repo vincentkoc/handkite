@@ -136,9 +136,11 @@ def _grid(bitmap, viewport, roi):
         raise ValueError("aspect_ratio")
     # Keep raster-row precision: a 3x image can move by a third of a point.
     rows, cols = min(1600, math.ceil(height * sy)), 64
-    return [bytes(bitmap.gray(min(bitmap.width - 1, int((x + (c + .5) * width / cols) * sx)),
-                              min(bitmap.height - 1, int((y + (r + .5) * height / rows) * sy)))
-                  for c in range(cols)) for r in range(rows)]
+    xs = [min(bitmap.width - 1, int((x + (c + .5) * width / cols) * sx))
+          for c in range(cols)]
+    ys = (min(bitmap.height - 1, int((y + (r + .5) * height / rows) * sy))
+          for r in range(rows))
+    return [bytes(bitmap.gray(px, py) for px in xs) for py in ys]
 
 
 def _edges(grid):

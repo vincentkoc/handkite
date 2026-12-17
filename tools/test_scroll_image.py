@@ -212,6 +212,14 @@ class MotionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             _grid(old, (100, 400), (0, 40, 64, 320))
 
+    def test_fractional_crop_samples_pixel_centers_at_the_row_cap(self):
+        rows = [bytes((x + 7 * y) % 256 for x in range(256)) for y in range(1624)]
+        image = _bmp(bmp(rows))
+        grid = _grid(image, (128, 812), (.25, 4.25, 96, 801))
+        # At 2x, 192 pixels give 64 columns spaced three pixels apart.
+        # Sampling 1602 raster rows into 1600 skips an extra row halfway.
+        self.assertEqual(grid, [rows[9 + r + r // 800][2:194:3] for r in range(1600)])
+
     def test_exact_region_uses_every_rgb_pixel_not_gray_or_sampling(self):
         rows = [bytes([100] * 128) for _ in range(240)]
         original = _bmp(bmp(rows))
