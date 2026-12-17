@@ -150,6 +150,16 @@ class MotionTests(unittest.TestCase):
         for after in (before, [bytes(row) for row in caret]):
             self.assertFalse(_analyze(before, after, 320, 'up').verified)
 
+    def test_sparse_changes_keep_the_whole_grid_denominator(self):
+        before = [bytes(64) for _ in range(100)]
+        after = [bytes(64) for _ in range(100)]
+        for last, changed, reason in ((20, 63, 'insufficient_change'),
+                                      (21, 64, 'no_coherent_translation')):
+            after[45] = bytes([21] * 63 + [last])
+            result = _analyze(before, after, 100, 'up')
+            self.assertEqual(result.changed_fraction, changed / 6400)
+            self.assertEqual(result.reason, reason)
+
     def test_noise_horizontal_and_wrong_direction_fail(self):
         before = content()
         rng = random.Random(11)

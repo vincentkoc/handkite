@@ -184,7 +184,7 @@ def _possible_shifts(upper, lower, upper_edges, lower_edges, magnitudes, min_edg
 def _analyze(before, after, logical_height, direction):
     """Pure bounded math on equal, at-most 1600 x 64 grayscale grids."""
     height, width = len(before), len(before[0])
-    changed = sum(abs(a - b) > 20 for ra, rb in zip(before, after)
+    changed = sum(abs(a - b) > 20 for ra, rb in zip(before, after) if ra != rb
                   for a, b in zip(ra, rb)) / (height * width)
     if changed < .01:
         return MotionResult(False, "insufficient_change", changed_fraction=changed)
