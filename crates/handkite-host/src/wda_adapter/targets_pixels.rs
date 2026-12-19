@@ -57,13 +57,20 @@ impl Pixels {
         if info.buffer_size() != count * channels {
             return Err(AdapterError);
         }
+        if channels == 4 {
+            data.truncate(info.buffer_size());
+            return Ok(Self {
+                width,
+                height,
+                rgba: data,
+            });
+        }
         let mut rgba = Vec::with_capacity(count * 4);
         for pixel in data[..info.buffer_size()].chunks_exact(channels) {
             match channels {
                 1 => rgba.extend_from_slice(&[pixel[0], pixel[0], pixel[0], 255]),
                 2 => rgba.extend_from_slice(&[pixel[0], pixel[0], pixel[0], pixel[1]]),
                 3 => rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]),
-                4 => rgba.extend_from_slice(pixel),
                 _ => unreachable!(),
             }
         }
@@ -213,6 +220,13 @@ mod tests {
             .into_iter()
             .map(|(k, v)| (k.into(), v.into()))
             .collect()
+    }
+    #[test]
+    fn decoded_pixels_preserve_color_and_alpha() {
+        let rgba = [9, 8, 7, 0, 11, 21, 31, 127, 1, 2, 3, 255];
+        let decoded = Pixels::decode(&image(3, 1, &rgba)).unwrap();
+        assert_eq!((decoded.width, decoded.height), (3, 1));
+        assert_eq!(decoded.rgba, rgba);
     }
     #[test]
     fn target_pixels_are_exact_but_outside_animation_is_allowed() {
