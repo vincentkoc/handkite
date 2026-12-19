@@ -264,7 +264,7 @@ impl Cache {
                 let mut delta = payload.clone();
                 delta.as_object_mut().unwrap().remove("accessibility_tree");
                 delta["accessibility_tree_delta"] = patch;
-                if encoded_text_len(&delta) < encoded_text_len(&payload) {
+                if smaller_than_text(&delta, &payload, "accessibility_tree") {
                     payload = delta;
                 } else {
                     payload["tree_delta_reset"] = json!("not_smaller");
@@ -294,6 +294,15 @@ impl Cache {
         self.last = next;
         content
     }
+}
+
+fn smaller_than_text(candidate: &Value, fallback: &Value, field: &str) -> bool {
+    let bytes = encoded_text_len(candidate);
+    // Neither layer of JSON escaping can shorten a UTF-8 string in the fallback.
+    fallback[field]
+        .as_str()
+        .is_some_and(|text| bytes < text.len())
+        || bytes < encoded_text_len(fallback)
 }
 
 fn encoded_text_len(payload: &Value) -> usize {
@@ -332,7 +341,7 @@ fn line_delta(before: &str, after: &str, revision: Revision, multi_splice: bool)
         && before.len() == after.len()
         && let Some(patch) =
             aligned_splices(&before, &after, prefix..after.len() - suffix, revision)
-        && encoded_text_len(&patch) < encoded_text_len(&single)
+        && smaller_than_text(&patch, &single, "insert")
     {
         return Some(patch);
     }

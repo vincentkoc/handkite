@@ -189,6 +189,22 @@ fn large_trees_and_line_counts_fall_back_without_retaining_a_large_baseline() {
 }
 
 #[test]
+fn delta_selection_counts_escaped_bytes_and_keeps_the_fallback_on_ties() {
+    for field in ["insert", "accessibility_tree"] {
+        let candidate = json!({field: "Café"});
+        let tie = json!({field: "12345"});
+        assert_eq!(encoded_text_len(&candidate), encoded_text_len(&tie));
+        assert!(!smaller_than_text(&candidate, &tie, field));
+
+        // Two quotes take fewer raw bytes than the candidate, but more once escaped.
+        let escaped = json!({field: "\"\""});
+        assert!(encoded_text_len(&candidate) < encoded_text_len(&escaped));
+        assert!(smaller_than_text(&candidate, &escaped, field));
+        assert!(!smaller_than_text(&escaped, &candidate, field));
+    }
+}
+
+#[test]
 fn tiny_tree_uses_full_representation_when_delta_costs_more() {
     let mut cache = Cache::default();
     cache.content(observation(3, "old"), Options::default());
