@@ -98,24 +98,35 @@ pub(super) fn changes(
     b: &Pixels,
     mapping: fast::Mapping,
 ) -> Result<Option<[f64; 4]>, AdapterError> {
-    if a.width != b.width || a.height != b.height {
+    if a.width == 0 || a.width != b.width || a.height != b.height {
         return Err(AdapterError);
     }
-    let (mut x0, mut y0, mut x1, mut y1) = (a.width, a.height, 0, 0);
-    for (i, (left, right)) in a
-        .rgba
-        .chunks_exact(4)
-        .zip(b.rgba.chunks_exact(4))
+    // Compare whole rows, then search only when a row extends an edge.
+    // An interior change can still extend the vertical bounds.
+    let width = a.width as usize;
+    let (mut x0, mut y0, mut x1, mut y1) = (width, a.height, 0, 0);
+    let (a_pixels, _) = a.rgba.as_chunks::<4>();
+    let (b_pixels, _) = b.rgba.as_chunks::<4>();
+    for (y, (left, right)) in a_pixels
+        .chunks_exact(width)
+        .zip(b_pixels.chunks_exact(width))
         .enumerate()
     {
-        if left != right {
-            let x = i as u32 % a.width;
-            let y = i as u32 / a.width;
-            x0 = x0.min(x);
-            y0 = y0.min(y);
-            x1 = x1.max(x + 1);
-            y1 = y1.max(y + 1);
+        if left == right {
+            continue;
         }
+        let mut pairs = left.iter().zip(right);
+        if left[..x0] != right[..x0] {
+            x0 = pairs
+                .clone()
+                .position(|(l, r)| l != r)
+                .ok_or(AdapterError)?;
+        }
+        if left[x1..] != right[x1..] {
+            x1 = pairs.rposition(|(l, r)| l != r).ok_or(AdapterError)? + 1;
+        }
+        y0 = y0.min(y as u32);
+        y1 = y as u32 + 1;
     }
     if x1 == 0 {
         return Ok(None);
@@ -125,7 +136,7 @@ pub(super) fn changes(
     let sy = a.height as f64 / mapping.viewport[3];
     x0 = x0.saturating_sub(1);
     y0 = y0.saturating_sub(1);
-    x1 = (x1 + 1).min(a.width);
+    x1 = (x1 + 1).min(width);
     y1 = (y1 + 1).min(a.height);
     Ok(Some([
         x0 as f64 / sx,
@@ -402,9 +413,8 @@ async fn capture(
             break;
         }
     }
-    let old = Pixels::decode(&base.image.bytes)?;
     let mut areas = base.dirty.clone();
-    if let Some(area) = changes(&old, &first, base.mapping)? {
+    if let Some(area) = changes(&Pixels::decode(&base.image.bytes)?, &first, base.mapping)? {
         areas.push(area);
     }
     let focus = acted.is_some_and(fast::focus_target);
@@ -758,6 +768,27 @@ mod tests {
         assert!(p.contains("wdRect.x + wdRect.width > 1"));
         assert!(p.contains("XCUIElementTypeSecureTextField"));
         assert!(p.contains("XCUIElementTypeKeyboard"));
+    }
+    #[test]
+    fn changed_rows_extend_each_edge_independently() {
+        let a = pixels();
+        let mut b = pixels();
+        assert_eq!(changes(&a, &b, mapping()).unwrap(), None);
+        // Two changes on the first row, including an alpha-only change.
+        b.rgba[(2 * 20 + 5) * 4 + 3] = 0;
+        b.rgba[(2 * 20 + 14) * 4] = 0;
+        b.rgba[(15 * 20 + 8) * 4 + 1] = 0;
+        assert_eq!(
+            changes(&a, &b, mapping()).unwrap(),
+            Some([4., 1., 12., 16.])
+        );
+
+        b.rgba[3 * 20 * 4 + 2] = 0;
+        b.rgba[(19 * 20 + 19) * 4] = 0;
+        assert_eq!(
+            changes(&a, &b, mapping()).unwrap(),
+            Some([0., 1., 20., 19.])
+        );
     }
     #[test]
     fn drift_outside_queried_regions_refuses() {

@@ -868,15 +868,20 @@ fn bind_regions(
     after: &ScreenImage,
 ) -> Result<(), AdapterError> {
     let viewport = super::targets_pixels::viewport(xml)?;
-    let before = super::targets_pixels::Pixels::decode(&before.bytes)?;
-    let after = super::targets_pixels::Pixels::decode(&after.bytes)?;
+    // Reuse only the decoded raster within this pair. Each capture still
+    // gets its own region checks and pixel budget.
+    let before_pixels = super::targets_pixels::Pixels::decode(&before.bytes)?;
+    let distinct = (before.bytes != after.bytes)
+        .then(|| super::targets_pixels::Pixels::decode(&after.bytes))
+        .transpose()?;
+    let after_pixels = distinct.as_ref().unwrap_or(&before_pixels);
     let mut before_budget = 0;
     let mut after_budget = 0;
     for entry in entries.iter_mut() {
-        before.region_bounds(viewport, &entry.attrs)?;
-        after.region_bounds(viewport, &entry.attrs)?;
-        let first = before.region(viewport, &entry.attrs, &mut before_budget);
-        let last = after.region(viewport, &entry.attrs, &mut after_budget);
+        before_pixels.region_bounds(viewport, &entry.attrs)?;
+        after_pixels.region_bounds(viewport, &entry.attrs)?;
+        let first = before_pixels.region(viewport, &entry.attrs, &mut before_budget);
+        let last = after_pixels.region(viewport, &entry.attrs, &mut after_budget);
         entry.region = match (first, last) {
             (Ok(first), Ok(last)) => {
                 entry.public.text_only = entry.focused == Some(true)
@@ -4018,6 +4023,20 @@ mod tests {
             &candidates(&XML.replace("Choose", "New"), &json!([changed])).unwrap()
         ));
     }
+    #[test]
+    fn matching_frames_share_pixels_but_a_bad_second_image_still_fails() {
+        let before = FullCapture::new().image;
+        let mut after = before.clone();
+        let mut nodes = candidates(XML, &json!([item()])).unwrap();
+        bind_regions(XML, &mut nodes, &before, &after).unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert!(nodes[0].region.is_some());
+
+        // Same length and dimensions do not establish equal image bytes.
+        after.bytes[0] ^= 1;
+        assert!(bind_regions(XML, &mut nodes, &before, &after).is_err());
+    }
+
     #[test]
     fn animated_candidate_is_omitted_without_discarding_stable_targets() {
         let mut nodes = candidates(XML, &json!([item()])).unwrap();
