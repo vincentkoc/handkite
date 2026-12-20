@@ -13,11 +13,11 @@ the bundle syntax without pulling or starting the image.
 
 The pinned `linux/amd64` image passed one local `--backend macos --check` run
 under amd64 emulation with no network or state mount. That command verifies the
-bundled macOS asset and exits before server initialization; it does not qualify
-native execution, provisioning, headers, or signing. The exact digests and
-receipt are in the repository [`VALIDATION.md`](../../../VALIDATION.md). Repeat the asset check on an admitted native
-x86_64 host before the first stateful start, using the same digest and no data
-mount; do not treat normal startup as a read-only health check.
+bundled macOS asset and exits before server initialization. Native execution,
+provisioning, headers and signing remain unverified. Repeat the
+[asset check](#explicit-native-image-asset-check) on an admitted native x86_64
+host before the first stateful start, using the pinned digest and no data
+mount. Normal startup can write state.
 
 ## Explicit native image asset check
 

@@ -33,16 +33,13 @@ class SourceTextTests(unittest.TestCase):
             with self.subTest(changed_label=changed != source):
                 self.assertEqual(self.fixture_scan(changed, path=path, raw=True).returncode, 1)
 
-    def test_observed_labels_are_markdown_data(self):
-        label = "\u5357\u5c71\u533a"
+    def test_markdown_never_exempts_observed_labels(self):
+        label = chr(0x6c49)
         tick = chr(96)
-        observed = f"Native lookup for {tick}{label}{tick} returned no elements.\n"
-        self.assertEqual(self.fixture_scan(observed, path="VALIDATION.md", raw=True).returncode, 0)
-        for forbidden in (label, f"{tick}{label}{chr(0x6c49)}{tick}", f"<!-- {label} -->",
-                          f"<!-- {tick}{label}{tick} -->", f"<!-- {tick}{label}{tick}"):
-            with self.subTest(forbidden=forbidden):
-                self.assertEqual(self.fixture_scan(forbidden, path="VALIDATION.md", raw=True).returncode, 1)
-        self.assertEqual(self.fixture_scan(observed, path="README.md", raw=True).returncode, 1)
+        for path in ("README.md", "VALIDATION.md"):
+            for text in (label, f"{tick}{label}{tick}", f"<!-- {tick}{label}{tick} -->"):
+                with self.subTest(path=path, text=text):
+                    self.assertEqual(self.fixture_scan(text, path=path, raw=True).returncode, 1)
 
     def fixture_scan(self, value, *, path="tools/benchmarks/notes-typing.json", raw=False):
         with tempfile.TemporaryDirectory() as directory:

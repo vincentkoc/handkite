@@ -18,11 +18,6 @@ UNICODE_FIXTURES = {
     "tools/benchmarks/notes-typing.json",
 }
 OCR_MARKERS = ("\u8bf7\u8f93\u5165\u5bc6\u7801", "\u8f93\u5165\u9501\u5c4f\u5bc6\u7801", "\u9a8c\u8bc1\u7801")
-OBSERVED_LABELS = {
-    "\u5357\u5c71\u533a", "\u798f\u7530\u533a", "\u7f57\u6e56\u533a", "\u5b9d\u5b89\u533a",
-    "\u9f99\u5c97\u533a", "\u9f99\u534e\u533a", "\u576a\u5c71\u533a", "\u5149\u660e\u533a",
-    "\u5e7f\u4e1c\u7701", "\u6df1\u5733\u5e02",
-}
 
 
 def rust_comment_has_han(content: str) -> bool:
@@ -79,16 +74,6 @@ def mask_ocr_data(content: str) -> str:
     return content
 
 
-def mask_documented_labels(content: str) -> str:
-    def replace(match):
-        label = match[1]
-        return "" if label in OBSERVED_LABELS else match[0]
-
-    # Keep HTML comments in the inspected text, even when they contain quoted labels.
-    return re.sub(r"<!--.*?(?:-->|\Z)|\x60([^\x60\n]+)\x60",
-                  replace, content, flags=re.DOTALL)
-
-
 def has_han(value: str) -> bool:
     return any(
         unicodedata.name(char, "").startswith(
@@ -127,8 +112,6 @@ def forbidden_han(relative: Path, content: str) -> bool:
     if relative.as_posix() not in UNICODE_FIXTURES:
         if relative.as_posix() == "crates/handkite-host/src/wda_adapter/ocr.rs":
             content = mask_ocr_data(content)
-        elif relative.as_posix() == "VALIDATION.md":
-            content = mask_documented_labels(content)
         return has_han(content)
     try:
         document = json.loads(content, object_pairs_hook=unique_object,

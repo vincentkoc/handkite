@@ -53,9 +53,10 @@ only the intended operation, then check its result before proceeding.
 
 ## Sign your own runner
 
-Handkite drives the phone through a WebDriverAgent XCTest runner that you build
-and sign with your own team. See [the runner build guide](tools/wda/README.md)
-and the [pinned upstream source](tools/wda/SOURCE.md). Configure the installed
+Install one WDA build of **Handkite Runner**. Build it with Xcode and sign
+it with your development team. The host does not require a fixture app.
+See [the runner build guide](tools/wda/README.md) and
+[the pinned upstream source](tools/wda/SOURCE.md). Configure the installed
 runner's bundle ID as `wda_runner_bundle_id` in the protected host config.
 
 Run `tools/wda/verify.py` before installation. It checks the pinned identity,
@@ -169,7 +170,7 @@ No paths, pins or manifest contents are printed.
 
 ## Release publication command
 
-After verification passes, confirm the [fixed service layout](README.md#staged-mac-service-layout)
+After verification passes, confirm the [fixed service layout](docs/service.md#staged-mac-service-layout)
 exists under the effective account's home. Keep the service stopped, other
 controllers out and both user and GUI Handkite jobs absent through registration.
 
