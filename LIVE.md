@@ -1,8 +1,19 @@
 # Handkite Live
 
-Live keeps a trusted local program connected to the [MCP bridge](docs/mcp.md)
-for one task or a bounded batch. It uses the running Mac service and the
-phone already selected in its protected configuration.
+`handkitectl live` runs the [MCP bridge](docs/mcp.md) and orchestrator
+in one Rust process. It uses the running Mac service and the phone already
+selected in its protected configuration. Only the agent and optional
+video feed run as children. For a read-only agent, start with
+
+```sh
+bin="$HOME/Library/Application Support/Handkite/releases/current"
+"$bin/handkitectl" live --status-only --agent my-agent
+```
+
+Pass the agent executable and its arguments last. Live needs no Python
+interpreter. The old Python entry points forward to the installed Rust
+CLI or the one selected by `--bin-dir`. Existing Python imports remain
+available for compatibility and comparison tests.
 
 **Handkite Runner is the default.** Each view contains the foreground app's
 `accessibility_tree` and `tree_format`, with `backend: "native"`, empty
@@ -33,7 +44,7 @@ and replaces the previous view. Foreground state cannot establish unlock.
 From the repository root, use Python 3.11+, Node 22+ and the pinned Rust toolchain.
 
 ```sh
-cargo build --locked -p handkite-host --bin handkite-mcp --bin handkite-feed
+cargo build --locked -p handkite-host --bin handkitectl --bin handkite-mcp --bin handkite-feed
 python3 -B -m unittest discover -s tools -p 'test_*live*.py' -v
 node --test tools/handkite_media.test.mjs
 cargo test --locked -p handkite-host --bin handkite-feed
@@ -51,8 +62,8 @@ model response time nor physical phone performance.
 
 After acquiring control, call `handkite_observe` with `targets:true` and
 `tree_format:"elements"`. Pass the actual `expected_revision` and `target_id`
-to `handkite_step`, or use `phone.step(target_id)` on the persistent Python
-client. The tool has the same arguments and interaction capability as
+to `handkite_step`, or send that tool request through
+`handkitectl client`. The tool has the same arguments and interaction capability as
 `handkite_tap_element`.
 
 - If the tap already has a final result, the bridge returns it directly.
@@ -73,24 +84,24 @@ target IDs and rectangles. Labels can contain personal information. Use
 synthetic data and stay with the phone. A new observation can invalidate
 another client's revision, so keep one executor.
 
-The [example provider](tools/live_path.py) resolves each exact label locally
+The built-in path resolver looks up each exact label locally
 and requires one matching final target in the same app. Start with a read-only
 check. Substitute the app ID and visible target label of your test fixture.
 
 ```sh
 printf '%s\n' '{"app":"example.app","path":[],"expect":"Add"}' |
-  python3 -B tools/handkite_live.py --bin-dir target/debug --task-stdin \
-    --agent python3 -B tools/live_path.py
+  target/debug/handkitectl live --task-stdin \
+    --local-first
 ```
 
-For a supervised interaction, add `--allow-taps` before `--agent` and give
+For a supervised interaction, add `--allow-taps` before `--local-first` and give
 a path such as `["Details","Options"]` plus a final `expect` label. Every
 step uses the newly returned inventory. A missing or ambiguous label ends
 the task. There is no coordinate fallback. The example requires no video,
 model or account. It checks target visibility only.
 
-For the same JSON task, replace `--agent python3 -B tools/live_path.py`
-with `--local-first` to run inside the host. A match returns `path_matched`.
+The Rust host resolves each step with `--local-first`. A match returns
+`path_matched`.
 Optionally append `--agent <program>` as a fallback. Only a missing or
 ambiguous label starts the agent and optional feed. The agent gets the current
 view and a JSON goal containing the remaining path. It has the usual session
@@ -108,15 +119,15 @@ On interruption, inspect the phone before taking another action.
 
 Use `--tasks-stdin` for up to 100 nonempty task lines, each at most 4095
 characters. The host reads the batch through EOF before starting. All tasks
-share the same phone, MCP process, permissions, time and step limits. Each
+share the same phone, MCP session, permissions, time and step limits. Each
 transition spends one refresh for a new target inventory. The agent and USB
 feed start on first use and stay open until the batch ends. Group only tasks
 that may share context. Use separate runs for isolation.
 
 ```sh
 printf '%s\n' 'Check the list' 'Check the details' |
-  python3 -B tools/handkite_live.py --bin-dir target/debug --tasks-stdin \
-    --agent python3 my_agent.py
+  target/debug/handkitectl live --tasks-stdin \
+    --agent my-agent
 ```
 
 When `hello.more` is true, send `{"type":"next","view_id":"<current view>"}`
@@ -166,7 +177,8 @@ and transitions between apps, to the provider. A remote provider may transmit
 or retain that data. Sharing and tap permission are separate. Leave screen
 sharing off around sensitive content. The optional `handkite-feed` binary
 uses the fixed WDA MJPEG service on the configured USB phone. Build it from
-source alongside MCP. No port forwarding or HTTP listener is required.
+source alongside `handkitectl` or pass `--bin-dir DIR` to select the trusted
+feed directory. No port forwarding or HTTP listener is required.
 
 Each changed JPEG wakes the sender. If the pipe stalls, only the newest
 waiting frame is kept. An unchanged stream sends a heartbeat about once
@@ -192,7 +204,7 @@ For a supervised test, supply a task on stdin and use the runtime your
 provider requires.
 
 ```sh
-python3 -B tools/handkite_live.py --bin-dir target/debug --task-stdin \
+target/debug/handkitectl live --task-stdin \
   --share-screen --allow-taps --agent node my-agent.mjs
 ```
 

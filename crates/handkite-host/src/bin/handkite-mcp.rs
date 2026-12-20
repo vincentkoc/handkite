@@ -1,10 +1,13 @@
-use handkite_core::protocol::DeviceKey;
 use handkite_host::host_config::Backend;
+use handkite_host::local_client;
+use handkite_host::mcp::{
+    self,
+    endpoint::{Endpoint, capabilities_for, parse_capabilities, resolve_endpoint},
+};
 use handkite_host::pacing::{Pacer, Policy};
-use handkite_host::service_layout::ServiceLayout;
-use handkite_host::{install_config, local_client, mcp};
 use std::io::{self, BufReader, BufWriter};
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
 
 const USAGE: &str = "usage: handkite-mcp --service [OPTIONS] | handkite-mcp (--socket | --wda-socket) PATH --device DEVICE_KEY [OPTIONS]; OPTIONS: [--capabilities observation|navigation|observation,navigation|observation,navigation,interaction] [--pacing off|natural|cautious] [--pacing-seed N]";
 
@@ -13,15 +16,6 @@ struct Options {
     capabilities: mcp::Capabilities,
     pacing: Policy,
     seed: Option<u64>,
-}
-
-enum Endpoint<'a> {
-    Service,
-    Explicit {
-        socket: &'a str,
-        device: &'a str,
-        backend: Backend,
-    },
 }
 
 fn main() {
@@ -46,19 +40,6 @@ fn run() -> Result<(), String> {
         |request| local_client::exchange(&socket, request),
     )
     .map_err(|_| "MCP transport failed".into())
-}
-
-fn capabilities_for(
-    backend: Backend,
-    requested: mcp::Capabilities,
-) -> Result<mcp::Capabilities, &'static str> {
-    match (backend, requested) {
-        (Backend::Native, mcp::Capabilities::Observation) => {
-            Ok(mcp::Capabilities::NativeObservation)
-        }
-        (Backend::Native, _) => Err("Handkite Runner supports observation only"),
-        (Backend::Wda, requested) => Ok(requested),
-    }
 }
 
 /// Unseeded sessions still vary between runs; pass --pacing-seed to replay.
@@ -126,53 +107,6 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         pacing: pacing.unwrap_or_default(),
         seed,
     })
-}
-
-fn resolve_endpoint(endpoint: Endpoint<'_>) -> Result<(PathBuf, DeviceKey, Backend), String> {
-    match endpoint {
-        Endpoint::Service => {
-            let layout =
-                ServiceLayout::current_account().map_err(|_| "service layout unavailable")?;
-            let config = install_config::load_protected_config(&layout)
-                .map_err(|_| "protected service configuration unavailable")?;
-            if config.backend() == Backend::Native {
-                config.native_target()?;
-            }
-            Ok((
-                layout.socket(),
-                config.binding().key.clone(),
-                config.backend(),
-            ))
-        }
-        Endpoint::Explicit {
-            socket,
-            device,
-            backend,
-        } => {
-            let path = Path::new(socket);
-            if !path.is_absolute() {
-                return Err("socket path must be absolute".into());
-            }
-            let key = DeviceKey::new(device).map_err(|_| "invalid device key")?;
-            Ok((path.to_path_buf(), key, backend))
-        }
-    }
-}
-
-fn parse_capabilities(args: &[String]) -> Result<mcp::Capabilities, String> {
-    match args {
-        [] => Ok(mcp::Capabilities::Observation),
-        [flag, value] if flag == "--capabilities" => match value.as_str() {
-            "observation" => Ok(mcp::Capabilities::Observation),
-            "navigation" => Ok(mcp::Capabilities::Navigation),
-            "observation,navigation" => Ok(mcp::Capabilities::ObservationAndNavigation),
-            "observation,navigation,interaction" => {
-                Ok(mcp::Capabilities::ObservationNavigationInteraction)
-            }
-            _ => Err("invalid capabilities".into()),
-        },
-        _ => Err("invalid capability option".into()),
-    }
 }
 
 #[cfg(test)]

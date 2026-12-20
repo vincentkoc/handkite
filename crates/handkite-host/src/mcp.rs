@@ -8,8 +8,10 @@ use std::io::{self, BufRead, Write};
 
 mod alert_tools;
 mod catalog;
+pub mod client;
 mod compact;
 mod elements;
+pub mod endpoint;
 mod interaction;
 mod outline;
 mod presentation;
@@ -182,6 +184,12 @@ fn encode_response(mut response: Value) -> io::Result<(Vec<u8>, bool)> {
     if bytes.len() <= MAX_RESPONSE {
         return Ok((bytes, true));
     }
+    oversized_response(&mut response)?;
+    let bytes = serde_json::to_vec(&response).map_err(io::Error::other)?;
+    Ok((bytes, false))
+}
+
+fn oversized_response(response: &mut Value) -> io::Result<()> {
     let result = &mut response["result"];
     let payload = &result["structuredContent"];
     if payload["receipt"]["action_kind"] == "tap_element" && payload.get("readback").is_some() {
@@ -191,10 +199,7 @@ fn encode_response(mut response: Value) -> io::Result<(Vec<u8>, bool)> {
         *result = response::text_result(summary.clone());
         result["structuredContent"] = summary;
         result["isError"] = json!(true);
-        return Ok((
-            serde_json::to_vec(&response).map_err(io::Error::other)?,
-            false,
-        ));
+        return Ok(());
     }
     if let Some(content) = result["content"].as_array_mut().filter(|items| {
         items.len() >= 2
@@ -213,14 +218,30 @@ fn encode_response(mut response: Value) -> io::Result<(Vec<u8>, bool)> {
         *result = tool_error("ResponseTooLarge: observation exceeds the MCP frame limit");
     }
     result["structuredContent"] = json!({"code":"ResponseTooLarge"});
-    let bytes = serde_json::to_vec(&response).map_err(io::Error::other)?;
-    if bytes.len() > MAX_RESPONSE {
+    if response_size(response)? > MAX_RESPONSE {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "MCP response too large",
         ));
     }
-    Ok((bytes, false))
+    Ok(())
+}
+
+// Enforce the same wire budget for an embedded session without allocating a frame.
+fn response_size(response: &Value) -> io::Result<usize> {
+    struct Count(usize);
+    impl Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, response)?;
+    Ok(count.0)
 }
 
 fn process<F>(

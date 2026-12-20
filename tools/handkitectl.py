@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Persistent, serial MCP driver. Screen data stays in memory unless printed by the caller."""
-import argparse
+"""Compatibility imports for existing Python consumers. The CLI runs in Rust."""
 import json
 import pathlib
 import os
@@ -312,34 +311,27 @@ class Session:
         self.close()
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--timeout", type=float, default=45)
-    parser.add_argument("command", nargs=argparse.REMAINDER,
-                        help="optional MCP command, defaults to handkite-mcp --service with observation only")
-    options = parser.parse_args()
-    if not 0 < options.timeout <= 240:
-        parser.error("timeout must be between 0 and 240 seconds")
-    command = options.command[1:] if options.command[:1] == ["--"] else options.command
+def exec_cli(mode):
+    """Preserve the old script paths while handing the full session to Rust."""
+    args = sys.argv[1:]
+    directory = pathlib.Path.home() / "Library/Application Support/Handkite/releases/current"
+    boundary = "--agent" if mode == "live" else "--"
+    for i, flag in enumerate(args):
+        if flag == boundary:
+            break
+        if flag == "--bin-dir":
+            if i + 1 == len(args):
+                sys.exit("handkitectl: missing binary directory")
+            directory = pathlib.Path(args[i + 1]).resolve()
+            del args[i:i + 2]
+            break
+    binary = directory / "handkitectl"
     try:
-        with Session(command or None, options.timeout) as session:
-            for line in sys.stdin:
-                try:
-                    request = json.loads(line)
-                    if not isinstance(request, dict) or set(request) - {"tool", "arguments"}:
-                        raise DriverError("invalid_driver_request")
-                    reply = session.call(request["tool"], request.get("arguments"))
-                except (ValueError, TypeError, KeyError):
-                    raise DriverError("invalid_driver_request") from None
-                print(json.dumps(reply, ensure_ascii=False), flush=True)
-                if reply["result"].get("isError"):
-                    # A streaming script must not blindly advance past a refusal.
-                    return 2
-        return 0
-    except DriverError as error:
-        print(str(error), file=sys.stderr)
-        return 2
+        os.execv(binary, [str(binary), mode, *args])
+    except OSError:
+        print("handkitectl: install the Rust CLI or pass --bin-dir DIR", file=sys.stderr)
+        sys.exit(2)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    exec_cli("client")

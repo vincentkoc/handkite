@@ -5,8 +5,8 @@ description: Read one authorized iPhone app with Handkite Runner. Use control to
 
 # Drive Handkite from an agent
 
-Use the installed `handkite` MCP server. If unavailable, import `Session` from
-`tools/handkitectl.py` in this repository. It uses the selected local service;
+Use the installed `handkite` MCP server. If unavailable, run the installed
+`handkitectl client`. It uses the selected local service;
 do not discover a second device host, start a second runner, or rebuild just to
 find a client. Service startup and PIN-broker recovery belong to the device owner.
 
@@ -22,7 +22,7 @@ or request a control lease to work around a native refusal.
 The rest of this guide applies when the owner has configured WDA and
 authorized input. Verify that the necessary tools are advertised.
 Acquire control explicitly, then observe. Default to
-`{"tree_format":"elements","image":"omit"}`. The Python client supplies
+`{"tree_format":"elements","image":"omit"}`. The Rust client supplies
 these options and carries forward the last received revision. For raw MCP,
 pass that revision as `expected_revision` and `response.since_revision` on the
 next action. Every successful paired action can return the next observation;
@@ -89,20 +89,20 @@ do not use an outline's coordinates as input authority. Full-tree requests keep
 their existing capture path.
 
 For consecutive target observations, request `tree_format:"elements"` and
-`since_revision` equal to the last target observation received. The Python
-`observe_targets()` method keeps this baseline across a pending tap; it remains
+`since_revision` equal to the last target observation received. The Rust client
+keeps this baseline for target reads across a pending tap; it remains
 separate from the actionable revision. A matching native baseline refreshes
 changed screen rectangles without fetching a full hierarchy. A lost baseline
 uses a full capture and a new inventory.
 
 Treat `elements_delta` as a patch against exactly `base_revision`: remove IDs,
 replace changed IDs, add new IDs, then apply `order`. Apply `targets_delta` to
-the native handle inventory the same way; `Session.targets` maintains that
-inventory in the Python client. A full `elements` or `targets` list replaces
+the native handle inventory the same way. The Rust client maintains this
+inventory across calls. A full `elements` or `targets` list replaces
 its previous list. Never apply a delta to another session or revision.
 
 The compact `id=eN` fields are presentation IDs. For native input, opt in with
-`handkite_observe {"targets":true}` or `phone.observe_targets()`. This returns
+`handkite_observe {"targets":true}`. This returns
 `target_only:true`, a target-only revision, and `targets` with opaque `target_id`,
 role (`kind`), label, logical rectangle, bounded value and truncation flag.
 An active editor may return `text_only:true`: use its text tool, never tap it.
@@ -184,34 +184,22 @@ guessing a coordinate. Never run two model executors against one phone.
 
 Target preparation and revalidation refusals report `delivery:"not_sent"`.
 On a pre-input refusal, observe and make a new decision. On uncertain delivery,
-stop: never resend. The CLI stops at the first tool error; the Python client
-invalidates the revision. Neither reacquires control automatically. Release
-control explicitly when finished; closing the client also asks MCP to clean up.
+stop without resending. The CLI stops at the first tool error and never
+reacquires control automatically. Release control explicitly when finished.
+Closing the client also asks MCP to clean up.
 
 Phone contents are private. Do not log raw replies, XML, images or typed values
-to Git. The client returns data in memory; its CLI prints replies to stdout, so
-use the Python interface when handling private forms. For latency logs, record
+to Git. Keep the CLI output in a private pipe. For latency logs, record
 only action kind, elapsed milliseconds, fixed failure category and revision.
 
-Minimal read-only Python session, run from the repository:
+Use `handkitectl client --capabilities observation,navigation,interaction`
+only in an authorized WDA session. Write one JSON object per line, inspect
+each reply and keep the process open across steps. For example, a target
+read after acquiring control looks like this.
 
-```python
-import sys
-sys.path.insert(0, "tools")
-from handkitectl import Session
-
-with Session() as phone:
-    phone.call("handkite_acquire_control")
-    observation = phone.observe_targets()
-    # Inspect observation in memory, choose one authorized action, then inspect
-    # that action's returned observation. No automatic retries.
-    phone.call("handkite_release_control")
+```json
+{"tool":"handkite_observe","arguments":{"targets":true,"tree_format":"elements","image":"omit"}}
 ```
-
-`python3 tools/handkitectl.py` also accepts one JSON object per line:
-`{"tool":"handkite_observe","arguments":{}}`. Keep the process open across
-steps. See the README's MCP section for native client registration.
-
 
 ## Notification permission alerts
 
@@ -225,8 +213,8 @@ taps or the PIN broker.
 After acquiring control, pass the observed `expected_revision`, `alert_id` and
 chosen `target_id` to `handkite_tap_alert` once. These IDs cannot be used with
 ordinary element or coordinate tools. No screenshot is returned; alert text
-and button metadata are sufficient. In the Python driver the separate
-`alert_revision` and `alert` fields hold this state. Other calls invalidate it.
+and button metadata are sufficient. The Rust client keeps the alert
+revision separate from the ordinary input revision. Other calls invalidate it.
 
 `changed` means the alert was dismissed, not that a permission setting was
 verified. `unconfirmed` or unknown delivery must never be replayed. A new alert

@@ -14,6 +14,7 @@ python3 -B tools/check_source_text.py
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --all-targets
+cargo build --locked -p handkite-host --bin handkitectl --bin handkite-mcp
 python3 -B -m unittest discover -s tools
 python3 -B -m unittest discover -s tools/wda
 ```

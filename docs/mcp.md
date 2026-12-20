@@ -38,12 +38,22 @@ and `image.reason: "not_captured"`. Older builds can reject the request and
 close the connection. The bridge never retries it with pixels. Use the default
 paired read when you need visual evidence.
 
-The [Python driver](../tools/handkitectl.py) defaults to observation.
-From a checkout, try a single request with the installed service.
+## Keep a client open
+
+`handkitectl client` runs the Rust MCP bridge in-process with observation
+capabilities by default. Write one JSON object per line and read one reply
+with `elapsed_ms` and `result`. A refused tool ends the stream with exit
+code 2. Keep stdout private because replies can contain screen data.
 
 ```sh
-printf '%s\n' '{"tool":"handkite_status","arguments":{}}' | python3 -B tools/handkitectl.py
+bin="$HOME/Library/Application Support/Handkite/releases/current"
+printf '%s\n' '{"tool":"handkite_status","arguments":{}}' | "$bin/handkitectl" client
 ```
+
+The per-request timeout defaults to 45 seconds. Set `--timeout SECONDS`
+to a positive value up to 240. To use a separate trusted MCP program,
+pass `-- COMMAND [ARGS...]` after the client options. The child then
+selects its own endpoint and capabilities. Never retry uncertain input.
 
 For an explicit local socket, `--socket PATH --device DEVICE_KEY` selects
 the native protocol. Its requests fail against a legacy WDA daemon.
@@ -63,12 +73,12 @@ needed for the task. A native refusal never switches protocols.
 | `observation,navigation` | Read the device and use the navigation tools |
 | `observation,navigation,interaction` | Also launch apps by ID, select targets, use gestures, enter text and answer supported notification prompts |
 
-For an authorized WDA interaction session, pass an explicit command
-to the Python client.
+For an authorized WDA interaction session, request the control tools
+explicitly. Acquire a lease before sending input.
 
 ```sh
 bin="$HOME/Library/Application Support/Handkite/releases/current"
-python3 -B tools/handkitectl.py -- "$bin/handkite-mcp" --service \
+"$bin/handkitectl" client --service \
   --capabilities observation,navigation,interaction
 ```
 
