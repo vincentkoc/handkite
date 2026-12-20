@@ -560,9 +560,7 @@ mod observation_tests {
                 let request: Value = serde_json::from_slice(bytes).unwrap();
                 assert_eq!(request["method"], "observe_targets");
                 assert_eq!(request.get("since_revision").is_some(), revision == 2);
-                let xml = format!(
-                    "<AppiumAUT source=\"native_regions\"><XCUIElementTypeApplication visible=\"true\" x=\"0\" y=\"0\" width=\"20\" height=\"20\"><XCUIElementTypeButton visible=\"true\" enabled=\"true\" label=\"Choose\" source=\"native\" target_id=\"t_0123456789abcdef0123456789abcdef\" x=\"1\" y=\"2\" width=\"3\" height=\"4\"/></XCUIElementTypeApplication></AppiumAUT>"
-                );
+                let xml = "<AppiumAUT source=\"native_regions\"><XCUIElementTypeApplication visible=\"true\" x=\"0\" y=\"0\" width=\"20\" height=\"20\"><XCUIElementTypeButton visible=\"true\" enabled=\"true\" label=\"Choose\" source=\"native\" target_id=\"t_0123456789abcdef0123456789abcdef\" x=\"1\" y=\"2\" width=\"3\" height=\"4\"/></XCUIElementTypeApplication></AppiumAUT>".to_string();
                 Ok(serde_json::to_vec(&json!({"type":"observed_targets","observation":{"device":"phone","revision":revision,"window":{"started_unix_ms":1,"finished_unix_ms":2},"state":{"lock":"unlocked","wda_ready":true,"foreground_app":"example.app"},"accessibility_tree":xml,"screenshot_format":"png","screenshot_base64":"AA==","effect_updates":[{"token":9,"target_id":"t_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","effect":"changed","region":[1.,2.,3.,4.]}]},"targets":[target("t_0123456789abcdef0123456789abcdef")]})).unwrap())
             };
             let result = super::super::tool_result(

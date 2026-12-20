@@ -1407,7 +1407,6 @@ async fn profile_admission_preserves_errors_before_continuation() {
         RunnerError::OwnershipLost,
     ] {
         let continued = AtomicUsize::new(0);
-        let expected = error.clone();
         let result = lookup_before_deadline(
             async {
                 admit_profile(Err(error), now)?;
@@ -1417,7 +1416,7 @@ async fn profile_admission_preserves_errors_before_continuation() {
             deadline(),
         )
         .await;
-        assert_eq!(result, Err(expected));
+        assert_eq!(result, Err(error));
         assert_eq!(continued.load(Ordering::SeqCst), 0);
     }
     let expiry = ProfileExpiry {

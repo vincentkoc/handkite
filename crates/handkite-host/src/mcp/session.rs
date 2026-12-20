@@ -293,12 +293,12 @@ impl Session {
                     result["content"].as_array_mut().unwrap().push(json!({"type":"text",
                         "text":"PacingUnsupported: the device service does not accept pacing; nothing was sent. Retry with pacing off or update the host."}));
                     result
-                } else if navigation && code == "StaleObservation" {
-                    service_error(&code)
-                } else if matches!(
-                    code.as_str(),
-                    "InvalidLease" | "StaleRevision" | "ViewChanged" | "LockedAction"
-                ) {
+                } else if (navigation && code == "StaleObservation")
+                    || matches!(
+                        code.as_str(),
+                        "InvalidLease" | "StaleRevision" | "ViewChanged" | "LockedAction"
+                    )
+                {
                     service_error(&code)
                 } else {
                     uncertain_service_result(kind, &code)

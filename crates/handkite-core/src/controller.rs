@@ -739,7 +739,7 @@ impl<A: DeviceAdapter> Controller<A> {
 
     fn act_inner(
         &self,
-        mut inner: &mut Inner<A>,
+        inner: &mut Inner<A>,
         owner: &str,
         lease_id: LeaseId,
         request: ActionRequest,
@@ -761,17 +761,16 @@ impl<A: DeviceAdapter> Controller<A> {
         let (usb, wda) = inner
             .adapter
             .identities()
-            .map_err(|_| Self::adapter_error(&mut inner))?;
+            .map_err(|_| Self::adapter_error(inner))?;
         self.binding
             .verify(&request.device, &usb, &wda)
             .map_err(|_| ControllerError::DeviceMismatch)?;
 
-        if let Some(result) = self.try_focused_text(&mut inner, &request, capture, motion)? {
+        if let Some(result) = self.try_focused_text(inner, &request, capture, motion)? {
             return Ok(result);
         }
 
-        let (fresh, admission) =
-            self.capture(&mut inner, &request.device, Some(&request.action))?;
+        let (fresh, admission) = self.capture(inner, &request.device, Some(&request.action))?;
         let home_launch_until = match admission {
             Some(ActionAdmission::HomeLaunch { until }) => Some(until),
             _ => None,
@@ -980,7 +979,7 @@ impl<A: DeviceAdapter> Controller<A> {
             }
             Err(_) => {
                 inner.last = None;
-                return Err(Self::adapter_error(&mut inner));
+                return Err(Self::adapter_error(inner));
             }
         };
         let native_lock = is_lock.then(|| inner.adapter.native_lock_state());
@@ -1025,7 +1024,7 @@ impl<A: DeviceAdapter> Controller<A> {
             .adapter
             .observe_after_action(&request.action, execution_admission, &receipt)
             .map_err(|_| ControllerError::Adapter)
-            .and_then(|raw| self.accept_capture(&mut inner, &request.device, raw));
+            .and_then(|raw| self.accept_capture(inner, &request.device, raw));
         match observed {
             Ok(after) => {
                 let changed = inner
