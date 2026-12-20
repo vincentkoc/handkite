@@ -1,6 +1,6 @@
 use super::response;
 use crate::wire::WireObservation;
-use handkite_core::protocol::{CaptureMode, DeviceKey, DeviceState, Revision};
+use handkite_core::protocol::{CaptureMode, DeviceKey, DeviceState, ImageFormat, Revision};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -31,6 +31,7 @@ pub(super) struct Options {
     pub targets: bool,
     pub tree_format: TreeFormat,
     pub image: ImageMode,
+    pub image_format: Option<ImageFormat>,
     pub since_revision: Option<Revision>,
     pub multi_splice: bool,
 }
@@ -46,6 +47,8 @@ struct UncheckedOptions {
     pub tree_format: Option<TreeFormat>,
     #[serde(default, deserialize_with = "present_image")]
     pub image: Option<ImageMode>,
+    #[serde(default, deserialize_with = "present_format")]
+    image_format: Option<ImageFormat>,
     #[serde(default, deserialize_with = "present_revision")]
     pub since_revision: Option<Revision>,
     #[serde(default)]
@@ -66,6 +69,9 @@ impl TryFrom<UncheckedOptions> for Options {
         } else {
             ImageMode::Always
         });
+        if image == ImageMode::Omit && value.image_format.is_some() {
+            return Err("image_format requires an image");
+        }
         if value.targets && value.capture == CaptureMode::ImageOnly {
             return Err("targets require paired capture");
         }
@@ -86,6 +92,7 @@ impl TryFrom<UncheckedOptions> for Options {
             targets: value.targets,
             tree_format,
             image,
+            image_format: value.image_format,
             since_revision: value.since_revision,
         })
     }
@@ -102,6 +109,11 @@ fn present_image<'de, D: serde::Deserializer<'de>>(
     ImageMode::deserialize(deserializer).map(Some)
 }
 
+fn present_format<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ImageFormat>, D::Error> {
+    ImageFormat::deserialize(deserializer).map(Some)
+}
 fn present_revision<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Revision>, D::Error> {

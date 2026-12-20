@@ -42,8 +42,9 @@ bin="$HOME/Library/Application Support/Handkite/releases/current"
 ```
 
 Look for `backend=native read_only=true`. Status checks foreground state
-without capturing the screen. Observe captures a tree and PNG and prints
-only a summary. Treat the foreground app name as private.
+without capturing the screen. Observe requests a tree and a full-size JPEG
+and prints only a summary. Update the phone Runner before the Mac service.
+Treat the foreground app name as private.
 
 ## Connect an MCP client
 
