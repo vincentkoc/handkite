@@ -159,11 +159,13 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn socket_fixture() -> (tempfile::TempDir, ServiceLayout) {
-        // Darwin limits Unix socket paths to 103 bytes plus the terminator.
+        // Darwin's canonical temp path can exhaust sun_path, and a shared
+        // writable ancestor fails the service's directory checks. Use a short
+        // private sibling of Library and let TempDir remove it with the test.
         let scratch = tempfile::Builder::new()
-            .prefix("h")
-            .rand_bytes(3)
-            .tempdir()
+            .prefix(".hk-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(account_home().unwrap())
             .unwrap();
         let layout = ServiceLayout {
             home: fs::canonicalize(scratch.path()).unwrap(),
