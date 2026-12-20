@@ -6,10 +6,12 @@ pub(super) enum Step {
     Refresh,
     Status,
     Tap(String),
+    Input(Value),
 }
 
 pub(super) struct Session {
     pub native: bool,
+    pub attended: Option<super::attended::Live>,
     status: bool,
     taps: bool,
     app: Option<String>,
@@ -27,6 +29,30 @@ impl Session {
             .iter()
             .map(|v| v["name"].as_str().ok_or_else(invalid))
             .collect::<io::Result<HashSet<_>>>()?;
+        if opt.attended.is_some() {
+            require(
+                [
+                    "handkite_connect",
+                    "handkite_disconnect",
+                    "handkite_status",
+                    "handkite_view",
+                    "handkite_preview",
+                    "handkite_invoke",
+                ]
+                .iter()
+                .all(|name| tools.contains(name)),
+            )?;
+            return Ok(Self {
+                native: true,
+                attended: Some(super::attended::Live::connect(phone, opt).await?),
+                status: false,
+                taps: true,
+                app: None,
+                device: String::new(),
+                remaining: opt.limit,
+                revision: None,
+            });
+        }
         require(tools.contains("handkite_observe"))?;
         let native = tools.len() == 2 && tools.contains("handkite_status");
         if native {
@@ -41,6 +67,7 @@ impl Session {
         }
         Ok(Self {
             native,
+            attended: None,
             status: opt.status,
             taps: opt.taps,
             app: None,
@@ -55,6 +82,12 @@ impl Session {
         if last.is_some() {
             self.remaining = self.remaining.checked_sub(1).ok_or_else(invalid)?;
         }
+        if let Some(live) = &mut self.attended {
+            let view = live.read(phone, step, self.remaining).await?;
+            self.revision = view["revision"].as_u64();
+            return Ok(view);
+        }
+        require(!matches!(step, Step::Input(_)))?;
         let status = self.status || matches!(step, Step::Status);
         let tapped = matches!(step, Step::Tap(_));
         let reply = if self.native {

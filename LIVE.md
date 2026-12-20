@@ -1,7 +1,7 @@
 # Handkite Live
 
 `handkitectl live` runs the [MCP bridge](docs/mcp.md) and orchestrator
-in one Rust process. It uses the running Mac service and the phone already
+in one Rust process by default. It uses the running Mac service and the phone already
 selected in its protected configuration. Only the agent and optional
 WDA feed run as children. For a read-only agent, start with
 
@@ -10,15 +10,15 @@ bin="$HOME/Library/Application Support/Handkite/releases/current"
 "$bin/handkitectl" live --status-only --agent my-agent
 ```
 
-Pass the agent executable and its arguments last. Live needs no Python
-interpreter. The old Python entry points forward to the installed Rust
+Pass the agent executable and its arguments last. The default route needs no
+Python interpreter. The old Python entry points forward to the installed Rust
 CLI or the one selected by `--bin-dir`. Existing Python imports remain
 available for compatibility and comparison tests.
 
 **Handkite Runner is the default.** Each view contains the foreground app's
 `accessibility_tree` and `tree_format`, with `backend: "native"`, empty
 `targets` and `can_tap: false`. Agents can refresh, advance to the next task
-or stop. The tree can contain private app data. Runner never grants input
+or stop. The tree can contain private app data. The default service never grants input
 or starts a WDA feed. It rejects `--allow-taps` and `--local-first`.
 Add `--share-screen` to opt into [native video](#connect-a-streaming-provider).
 
@@ -26,9 +26,8 @@ Update Runner before using Live. Each native text view reads one accessibility
 snapshot without taking screenshots. It cannot confirm visual stability.
 Older Runner builds may reject the request and close the connection.
 
-Only [explicit WDA sessions](docs/service.md#use-wda-explicitly) support
-target steps and local paths. They require an
-unlocked USB test phone. Live never switches backends after a refusal.
+[Attended Live](#attended-live) and [explicit WDA sessions](docs/service.md#use-wda-explicitly)
+support target steps and local paths. WDA requires an unlocked USB test phone. Live never switches backends after a refusal.
 
 For a foreground check, pass `--status-only` before `--agent`. Runner
 returns `foreground` and the selected app ID (null when backgrounded).
@@ -38,6 +37,47 @@ In a normal Runner session send
 `{"type":"status","view_id":"<current view>","revision":7}` for a single
 capture-free check. Use the actual revision. Each check spends one step
 and replaces the previous view. Foreground state cannot establish unlock.
+
+## Attended Live
+
+For a supervised iPhone test, install a matching standalone Runner and its
+`hkr` host. Keep the test app in front and use a private device selection
+file with only the paired device and Runner root. Use the absolute paths
+to the trusted executable and file. This starts a separate native XCTest
+session and needs exclusive access to the device.
+
+```sh
+"$bin/handkitectl" live --attended /path/to/hkr /path/to/private/device.json org.example.Sample \
+  --allow-input --usb --share-screen --agent my-agent
+```
+
+Omit `--usb` for paired Wi-Fi. Add `--also org.example.Second` before
+`--agent` to permit another test app. Only list apps you intend to control.
+Use test data. The agent receives the app tree and its field values.
+`--share-screen` adds adaptive JPEG frames. Runner still checks original
+screenshots for input when agent video is off.
+
+An attended view has `backend: "attended"` and an array of accessibility
+nodes. For each input include the current `view_id` and `revision`. With
+video on, include the latest matching `frame_id` while the app is in front.
+A target is a current `target_id` or an exact unique `label`.
+
+| Command type | Additional fields |
+| --- | --- |
+| `tap` | Target |
+| `text` | Previously tapped editor target and `text` |
+| `key` | Same editor and `key` of `backspace`, `enter`, `tab` or `escape` |
+| `swipe` | Scroll target and `direction` of `up`, `down`, `left` or `right` |
+| `home` | None. Video pauses and the view reports `foreground: false`. |
+| `launch` | Approved app `bundle`. From Home omit `frame_id`. |
+
+Tap the editor first and wait for the software keyboard. Secure fields
+block input. For a recognized notification prompt, let the owner decide
+on the phone and refresh. The agent cannot answer it. Each input consumes
+one five-second view. A preview never extends it. The host stops on stale
+input, missing readback or an unchanged tree and app state. Check the
+expected result in the returned view before continuing. A change alone
+cannot prove what caused it.
 
 ## Try it without a phone
 
@@ -160,8 +200,8 @@ In video mode the tap must also include the most recent matching `frame_id`.
 Commands are limited to 8192 bytes including the newline. Wait for a fresh
 view after a tap or refresh. Missing, stale and duplicate identifiers, lost
 connections, an unresolved tap or unsupported input end the run. Live never
-sends a second input to recover. Use ordinary MCP for typing, swipes, Home,
-app launch and permission prompts.
+sends a second input to recover. For WDA, use ordinary MCP for typing, swipes,
+Home, app launch and permission prompts.
 
 If your agent accepts an updated `view` while thinking, add `--prefetch`
 with `--share-screen`. After the first frame, a changed JPEG can trigger one
