@@ -1219,6 +1219,15 @@ for line in sys.stdin:
 
 
 class SettingsFixtureTests(unittest.TestCase):
+    def test_shipped_plan_requires_a_fresh_settings_launch_for_swipe_and_launch(self):
+        source = Path(__file__).parent / "benchmarks" / "notes-settings.json"
+        fixture = validate_plan(json.loads(source.read_text()))
+        resets = [
+            case["name"] for case in fixture["cases"]
+            for step in case["prepare"] if step.get("fresh_launch")
+        ]
+        self.assertEqual(resets, ["swipe", "launch"])
+
     def test_fresh_launch_is_only_available_for_settings_preparation(self):
         valid = {"tool": "handkite_launch_app",
                  "arguments": {"bundle_id": "com.apple.Preferences"}, "fresh_launch": True}

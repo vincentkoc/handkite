@@ -63,6 +63,10 @@ Check both traces and keep setup separate from the measured calls.
 - [Typing](tools/benchmarks/notes-typing.md) and
   [scrolling](tools/benchmarks/notes-scroll.md) describe the initial state
   and required evidence for dedicated Notes fixtures.
+- The [Notes and Settings plan](tools/benchmarks/notes-settings.json)
+  also covers launch and screen reads. Its fresh Settings launch needs a
+  confirmed reset from the test driver. The standalone CLI stops if that
+  callback is missing. Use the Notes plans for independent checks.
 - [Text input](tools/TEXT_MATRIX.md) uses [independent readback](tools/text_matrix.py)
   across keyboards and Unicode inputs.
 
