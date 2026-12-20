@@ -214,7 +214,7 @@ mod tests {
                         });
                     }
                     let pixels: &[u8] =
-                        if call == 0 || !drifts || (self.change == 12 && call % 2 == 0) {
+                        if call == 0 || !drifts || (self.change == 12 && call.is_multiple_of(2)) {
                             b"\x89PNG\r\n\x1a\nfirst-picker"
                         } else {
                             b"\x89PNG\r\n\x1a\nsecond-picker"
@@ -253,13 +253,12 @@ mod tests {
     async fn changing_picker_cannot_publish_a_paired_observation() {
         for change in (1..=3).chain(5..=10) {
             let reads = ChangingScreen::new(change);
-            let result = WdaAdapter::capture_using(
+            let result = WdaAdapter::capture_using_scoped(
                 &reads,
                 &HardwareId::new("fixture-device").unwrap(),
                 SCREEN_SOURCE.into(),
-                17,
                 &Instant::now,
-                &|| Ok(21),
+                super::super::fixture_window,
                 None,
                 None,
             )
@@ -285,20 +284,19 @@ mod tests {
         for change in [2, 3, 5, 6, 7, 8, 9, 10, 11, 12] {
             let reads = ChangingScreen::new(change);
             let result = super::super::retry_lock_capture(&Instant::now, |deadline| {
-                runtime.block_on(WdaAdapter::capture_using(
+                runtime.block_on(WdaAdapter::capture_using_scoped(
                     &reads,
                     &HardwareId::new("fixture-device").unwrap(),
                     SCREEN_SOURCE.into(),
-                    17,
                     &Instant::now,
-                    &|| Ok(21),
+                    super::super::fixture_window,
                     None,
                     Some(deadline),
                 ))
             });
             assert_eq!(result.is_ok(), change == 11, "change {change}");
             assert_eq!(reads.screenshots.get(), if change >= 11 { 4 } else { 2 });
-            if let Ok((raw, _, _)) = result {
+            if let Ok(((raw, _, _), _)) = result {
                 assert!(raw.accessibility_tree.contains("second-picker"));
                 assert!(raw.screenshot.bytes.ends_with(b"second-picker"));
             }
@@ -310,13 +308,12 @@ mod tests {
         let start = tokio::time::Instant::now();
         let reads = ChangingScreen::new(4);
         assert!(
-            WdaAdapter::capture_using(
+            WdaAdapter::capture_using_scoped(
                 &reads,
                 &HardwareId::new("fixture-device").unwrap(),
                 SCREEN_SOURCE.into(),
-                17,
                 &Instant::now,
-                &|| Ok(21),
+                super::super::fixture_window,
                 None,
                 None,
             )
@@ -332,13 +329,12 @@ mod tests {
         let reads = ChangingScreen::new(4);
         let deadline = (start + Duration::from_secs(5)).into_std();
         assert!(
-            WdaAdapter::capture_using(
+            WdaAdapter::capture_using_scoped(
                 &reads,
                 &HardwareId::new("fixture-device").unwrap(),
                 SCREEN_SOURCE.into(),
-                17,
                 &Instant::now,
-                &|| Ok(21),
+                super::super::fixture_window,
                 None,
                 Some(deadline),
             )
@@ -487,9 +483,8 @@ mod tests {
                 &reads,
                 &HardwareId::new("fixture-device").unwrap(),
                 source,
-                17,
                 &Instant::now,
-                &|| Ok(21),
+                super::super::fixture_window,
                 None,
                 None,
             )
@@ -540,13 +535,12 @@ mod tests {
             } else {
                 CaptureSource::FullTree(SCREEN_SOURCE)
             };
-            let result = WdaAdapter::capture_using(
+            let result = WdaAdapter::capture_using_scoped(
                 &reads,
                 &HardwareId::new("fixture-device").unwrap(),
                 source,
-                17,
                 &Instant::now,
-                &|| Ok(21),
+                super::super::fixture_window,
                 None,
                 None,
             )
@@ -596,13 +590,12 @@ mod tests {
                     anchor + tokio::time::Instant::now().duration_since(virtual_start)
                 };
                 let mut timings = CaptureTimings::default();
-                let result = WdaAdapter::capture_using(
+                let result = WdaAdapter::capture_using_scoped(
                     &reads,
                     &HardwareId::new("fixture-device").unwrap(),
                     SCREEN_SOURCE.into(),
-                    17,
                     &clock,
-                    &|| Ok(21),
+                    super::super::fixture_window,
                     enabled.then_some(&mut timings),
                     None,
                 )
@@ -620,7 +613,7 @@ mod tests {
                     vec![
                         "/screenshot",
                         "/screenshot",
-                        SCREEN_SOURCE.into(),
+                        SCREEN_SOURCE,
                         "/wda/activeAppInfo",
                         "/wda/locked",
                         "/wda/activeAppInfo",
@@ -631,7 +624,7 @@ mod tests {
                 assert_eq!(calls, expected);
                 let elapsed = Duration::from_millis(if early_failure { 4 } else { 9 });
                 assert_eq!(clock().duration_since(anchor), elapsed);
-                if let Ok((raw, finished, lock)) = result {
+                if let Ok(((raw, finished, lock), _)) = result {
                     assert_eq!(raw.accessibility_tree, "private-tree");
                     assert_eq!(raw.window.started_unix_ms, 17);
                     assert_eq!(raw.window.finished_unix_ms, 21);

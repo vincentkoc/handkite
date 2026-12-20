@@ -557,18 +557,18 @@ mod tests {
         };
         assert!(!same_text(&[], &expected));
         assert!(!same_text(&[expected.clone(), expected.clone()], &expected));
-        assert!(!moved_text(&[expected.clone()], &[], &expected));
+        assert!(!moved_text(std::slice::from_ref(&expected), &[], &expected));
         let selected = Text {
             text: "City District".into(),
             rect: [20., 200., 100., 20.],
         };
         assert!(moved_text(
-            &[expected.clone()],
-            &[selected.clone()],
+            std::slice::from_ref(&expected),
+            std::slice::from_ref(&selected),
             &expected
         ));
         assert!(!moved_text(
-            &[expected.clone()],
+            std::slice::from_ref(&expected),
             &[selected.clone(), selected],
             &expected
         ));

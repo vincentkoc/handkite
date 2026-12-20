@@ -546,10 +546,9 @@ impl WdaAdapter {
                 ));
         self.cache
             .refresh_native(Some(base.key.clone()), native_started, || lock);
-        let result = result.map_err(|e| {
+        let result = result.inspect_err(|_| {
             self.text_response_poisoned = true;
             self.error_diagnostic = Some(AdapterDiagnostic::TargetSettings);
-            e
         })?;
         let DeltaCapture {
             raw,

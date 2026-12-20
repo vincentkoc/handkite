@@ -239,9 +239,8 @@ mod tests {
             &reads,
             &HardwareId::new("fixture-device").unwrap(),
             CaptureSource::Outline(SCREEN_SOURCE),
-            17,
             &Instant::now,
-            &|| Ok(21),
+            super::super::fixture_window,
             None,
             Some((start + Duration::from_secs(5)).into_std()),
         )
@@ -269,9 +268,8 @@ mod tests {
                 &reads,
                 &HardwareId::new("fixture-device").unwrap(),
                 CaptureSource::Outline(SCREEN_SOURCE),
-                17,
                 &Instant::now,
-                &|| Ok(21),
+                super::super::fixture_window,
                 None,
                 None,
             )
@@ -307,9 +305,8 @@ mod tests {
                 &reads,
                 &HardwareId::new("fixture-device").unwrap(),
                 CaptureSource::Outline(SCREEN_SOURCE),
-                17,
                 &Instant::now,
-                &|| Ok(21),
+                super::super::fixture_window,
                 None,
                 Some((start + Duration::from_secs(5)).into_std()),
             )
@@ -329,9 +326,8 @@ mod tests {
                     &reads,
                     &HardwareId::new("fixture-device").unwrap(),
                     CaptureSource::Outline(SCREEN_SOURCE),
-                    17,
                     &Instant::now,
-                    &|| Ok(21),
+                    super::super::fixture_window,
                     None,
                     None,
                 )

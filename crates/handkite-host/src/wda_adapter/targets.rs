@@ -1531,9 +1531,8 @@ impl WdaAdapter {
                     ));
             self.cache
                 .refresh_native(Some(input.key.clone()), native_started, || lock);
-            let result = result.map_err(|e| {
+            let result = result.inspect_err(|_| {
                 self.text_response_poisoned = true;
-                e
             })?;
             let (raw, entries, verified, started) = self.target_work(result)?;
             if lock != LockState::Unlocked {
@@ -1683,9 +1682,8 @@ impl WdaAdapter {
             self.error_diagnostic = Some(AdapterDiagnostic::NativeBefore);
             return Err(AdapterError);
         }
-        let (raw, entries, snapshot) = result.map_err(|error| {
+        let (raw, entries, snapshot) = result.inspect_err(|_| {
             self.error_diagnostic = Some(stage);
-            error
         })?;
         self.capture_owner_key(Some(&key), outcome)?;
         let until = snapshot.evidence.until();

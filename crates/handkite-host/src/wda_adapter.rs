@@ -703,8 +703,7 @@ impl WdaAdapter {
                 self.capture_checked_recorded(SCREEN_SOURCE.into(), Some(&mut timings), None)
                     .map_err(AdapterError::from)
             })
-            .map(|((observation, _, _), _)| observation)
-            .map_err(Into::into);
+            .map(|((observation, _, _), _)| observation);
         timings.finish(started, result.is_ok());
         (result, timings)
     }
@@ -765,47 +764,25 @@ impl WdaAdapter {
             &wda,
             expected,
             source_path,
-            started_unix_ms,
             &Instant::now,
-            &unix_ms,
+            || {
+                Ok(ObservationWindow {
+                    started_unix_ms,
+                    finished_unix_ms: unix_ms()?,
+                })
+            },
             timings,
             deadline,
         )
         .await
-    }
-
-    #[cfg(test)]
-    async fn capture_using(
-        wda: &impl WdaRequest,
-        expected: &HardwareId,
-        source_path: CaptureSource<'_>,
-        started_unix_ms: u64,
-        clock: &impl Fn() -> Instant,
-        wall: &impl Fn() -> Result<u64, AdapterError>,
-        timings: Option<&mut CaptureTimings>,
-        deadline: Option<Instant>,
-    ) -> Result<(RawObservation, Instant, Option<bool>), CaptureFailure> {
-        Self::capture_using_scoped(
-            wda,
-            expected,
-            source_path,
-            started_unix_ms,
-            clock,
-            wall,
-            timings,
-            deadline,
-        )
-        .await
-        .map(|(capture, _)| capture)
     }
 
     async fn capture_using_scoped(
         wda: &impl WdaRequest,
         expected: &HardwareId,
         source_path: CaptureSource<'_>,
-        started_unix_ms: u64,
         clock: &impl Fn() -> Instant,
-        wall: &impl Fn() -> Result<u64, AdapterError>,
+        finish_window: impl FnOnce() -> Result<ObservationWindow, AdapterError>,
         timings: Option<&mut CaptureTimings>,
         deadline: Option<Instant>,
     ) -> Result<(CheckedCapture, bool), CaptureFailure> {
@@ -818,10 +795,7 @@ impl WdaAdapter {
                 RawObservation {
                     connected_usb: expected.clone(),
                     wda_target: expected.clone(),
-                    window: ObservationWindow {
-                        started_unix_ms,
-                        finished_unix_ms: wall()?,
-                    },
+                    window: finish_window()?,
                     state: DeviceState {
                         lock,
                         wda_ready: true,
@@ -2029,6 +2003,14 @@ fn response_value(response: HttpResponse) -> Result<serde_json::Value, AdapterEr
     json.get_mut("value")
         .map(serde_json::Value::take)
         .ok_or(AdapterError)
+}
+
+#[cfg(test)]
+fn fixture_window() -> Result<ObservationWindow, AdapterError> {
+    Ok(ObservationWindow {
+        started_unix_ms: 17,
+        finished_unix_ms: 21,
+    })
 }
 
 fn unix_ms() -> Result<u64, AdapterError> {

@@ -10,6 +10,7 @@
 use super::*;
 use handkite_core::controller::{TargetCompletion, TargetEffect, TargetEffectReport, TextReadback};
 use handkite_core::protocol::ObservedEffect;
+use std::ops::ControlFlow::{self, Break, Continue};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -231,22 +232,22 @@ impl WdaAdapter {
         runtime.block_on(runtime.spawn(work)).ok()
     }
 
-    /// Settle claimed idle work. `Err` carries a stale verdict already obtained;
-    /// `Ok` means no request was or will be sent by that idle task.
-    fn cancel_idle(&self, idle: Idle) -> Result<(), Option<Verdict>> {
+    /// Continue only if the idle task never sent a request. A claimed task
+    /// decides the outcome, including a missing verdict on worker failure.
+    fn cancel_idle(&self, idle: Idle) -> ControlFlow<Option<Verdict>> {
         if idle
             .claim
             .compare_exchange(WAITING, CANCELLED, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
             idle.task.abort();
-            return Ok(());
+            return Continue(());
         }
         let runtime = self.runtime.as_ref().expect("adapter runtime");
         match runtime.block_on(idle.task) {
-            Ok(Some(verdict)) => Err(Some(verdict)),
-            Ok(None) => Ok(()),
-            Err(_) => Err(None),
+            Ok(Some(verdict)) => Break(Some(verdict)),
+            Ok(None) => Continue(()),
+            Err(_) => Break(None),
         }
     }
 
@@ -265,7 +266,7 @@ impl WdaAdapter {
             },
             Stage::Absent { input, rows, idle } => {
                 if let Some(idle) = idle
-                    && let Err(verdict) = self.cancel_idle(idle)
+                    && let Break(verdict) = self.cancel_idle(idle)
                 {
                     return verdict;
                 }
@@ -396,7 +397,7 @@ impl WdaAdapter {
         }
         if let Stage::Absent { idle, .. } = &mut pending.stage
             && let Some(idle) = idle.take()
-            && let Err(verdict) = self.cancel_idle(idle)
+            && let Break(verdict) = self.cancel_idle(idle)
         {
             let pending = self.pending_effect.take().expect("checked pending");
             return self

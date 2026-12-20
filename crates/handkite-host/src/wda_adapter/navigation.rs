@@ -1,5 +1,7 @@
 use super::*;
 
+type AppContext = Result<(String, bool), AdapterError>;
+
 const HOME_PROOF_HANDOFF: Duration = Duration::from_millis(50);
 
 pub(super) struct HomeProof {
@@ -217,7 +219,7 @@ impl WdaAdapter {
         &self,
         wda: &impl WdaRequest,
         session: &str,
-    ) -> Result<(LockState, Result<(String, bool), AdapterError>), AdapterError> {
+    ) -> Result<(LockState, AppContext), AdapterError> {
         let expected = self.expected.clone();
         let started = Instant::now();
         let (native, context) =
@@ -378,7 +380,7 @@ async fn context_with_native<T>(
     (native.unwrap_or(LockState::Uncertain), context)
 }
 
-async fn context(wda: &impl WdaRequest, session: &str) -> Result<(String, bool), AdapterError> {
+async fn context(wda: &impl WdaRequest, session: &str) -> AppContext {
     let app_path = format!("/session/{session}/wda/activeAppInfo");
     let lock_path = format!("/session/{session}/wda/locked");
     let (app, lock) = tokio::join!(

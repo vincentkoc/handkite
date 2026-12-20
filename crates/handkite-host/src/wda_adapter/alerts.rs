@@ -65,7 +65,7 @@ struct Sample {
     started: Instant,
 }
 enum PostRead {
-    Stable(Sample),
+    Stable(Box<Sample>),
     Transition,
 }
 fn no_alert(tree: &context::Tree) -> bool {
@@ -94,7 +94,7 @@ fn read_dismissal(
                     crate::timing::outcome("alert_post_read_retry", true);
                     continue;
                 }
-                return Ok(sample);
+                return Ok(*sample);
             }
             PostRead::Transition if attempt == 0 => {
                 crate::timing::outcome("alert_post_read_retry", true);
@@ -437,7 +437,7 @@ async fn capture_attempt(
             let b = Pixels::decode(&after.bytes)?;
             b.validate_mapping(viewport, scale, window)?;
             stage.finish();
-            Ok(PostRead::Stable(Sample {
+            Ok(PostRead::Stable(Box::new(Sample {
                 owner: first.clone(),
                 root,
                 modal,
@@ -461,7 +461,7 @@ async fn capture_attempt(
                     accessibility_tree: String::new(),
                     screenshot: after,
                 },
-            }))
+            })))
         }),
     )
     .await?;
@@ -482,7 +482,7 @@ async fn capture(
     Ok(capture_attempt(wda, sid, until, post, None)
         .await?
         .and_then(|read| match read {
-            PostRead::Stable(sample) => Ok(sample),
+            PostRead::Stable(sample) => Ok(*sample),
             PostRead::Transition => Err(AdapterError),
         }))
 }
@@ -529,7 +529,7 @@ pub(super) fn supported_notification(xml: &str) -> bool {
 impl WdaAdapter {
     fn alert_capture(&mut self, until: Instant, post: bool) -> Result<Sample, AdapterError> {
         match self.alert_read(until, post, None)? {
-            PostRead::Stable(sample) => Ok(sample),
+            PostRead::Stable(sample) => Ok(*sample),
             PostRead::Transition => Err(AdapterError),
         }
     }
@@ -1175,7 +1175,7 @@ mod tests {
         let mut calls = 0;
         let sample = read_dismissal(&original, Instant::now() + BUDGET, |_| {
             calls += 1;
-            Ok(PostRead::Stable(replacement.clone()))
+            Ok(PostRead::Stable(Box::new(replacement.clone())))
         })
         .unwrap();
         assert!(sample.modal.is_some());

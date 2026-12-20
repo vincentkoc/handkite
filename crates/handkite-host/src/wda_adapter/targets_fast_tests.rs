@@ -392,8 +392,10 @@ async fn native_read_starts_only_after_target_region_validation() {
         atomic::{AtomicBool, Ordering},
     };
     let task = tokio::spawn(async {});
-    let mut f = Fake::default();
-    f.changed = true;
+    let f = Fake {
+        changed: true,
+        ..Fake::default()
+    };
     let called = Arc::new(AtomicBool::new(false));
     let c = called.clone();
     assert!(
@@ -589,7 +591,7 @@ async fn restored_settings_precede_native_proof_and_final_drift_still_refuses() 
         .await;
         assert!(f.restored.get());
         if fail_restore {
-            assert!(matches!(result, Err(_)));
+            assert!(result.is_err());
             assert!(!called.load(Ordering::SeqCst));
         } else if deadline_ms == 100 {
             assert!(result.unwrap().is_err());

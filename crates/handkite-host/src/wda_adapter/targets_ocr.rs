@@ -785,7 +785,7 @@ mod tests {
             text: original.clone(),
             mapping: mapping(),
         };
-        assert!(binding.matches(mapping(), &[original.clone()]));
+        assert!(binding.matches(mapping(), std::slice::from_ref(&original)));
         for axis in 0..2 {
             for shift in [-3., 3.] {
                 let mut moved = original.clone();
