@@ -330,6 +330,9 @@ where
                     else {
                         return Some(error(id, -32602, "invalid observation arguments"));
                     };
+                    if args.image_format.is_some() && !session.native {
+                        return Some(error(id, -32602, "image_format requires Handkite Runner"));
+                    }
                     args
                 } else if !params
                     .arguments
@@ -480,6 +483,8 @@ where
         session.native && tool == Tool::Observe && options.image == presentation::ImageMode::Omit;
     if tree_only {
         request = json!({"method":"native_read","kind":"observe_tree","device":device});
+    } else if let Some(format) = options.image_format {
+        request = json!({"method":"native_read","kind":method,"device":device,"format":format});
     }
     if method == "observe_targets"
         && let Some(revision) = options.since_revision
@@ -967,6 +972,45 @@ mod tests {
                 .get("targets")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn native_image_format_is_explicit_and_incompatible_with_omission() {
+        for (args, kind) in [
+            (json!({"image_format":"png"}), Some("observe")),
+            (
+                json!({"tree_format":"outline","image_format":"jpeg"}),
+                Some("observe_outline"),
+            ),
+            (
+                json!({"capture":"image_only","tree_format":"omit","image_format":"png"}),
+                Some("observe_image"),
+            ),
+            (json!({"image_format":"jpeg","image":"omit"}), None),
+            (json!({"image_format":null}), None),
+            (json!({"image_format":"gif"}), None),
+        ] {
+            let input = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"handkite_observe","arguments":args}});
+            let mut calls = 0;
+            serve(
+                Cursor::new(format!("{input}\n")),
+                &mut Vec::new(),
+                &DeviceKey::new("phone").unwrap(),
+                |bytes| {
+                    calls += 1;
+                    let request: Value = serde_json::from_slice(bytes).unwrap();
+                    assert_eq!(request["kind"], kind.unwrap());
+                    assert_eq!(request["format"], args["image_format"]);
+                    Ok(serde_json::to_vec(
+                        &json!({"type":"error","code":"NativeObservationUnavailable"}),
+                    )
+                    .unwrap())
+                },
+            )
+            .unwrap();
+            assert_eq!(calls, usize::from(kind.is_some()));
+        }
     }
 
     #[test]

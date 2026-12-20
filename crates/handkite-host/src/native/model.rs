@@ -1,6 +1,6 @@
 //! The subset of HKR1 returned to a read-only controller.
 use super::{Fault, MAX_PNG, channel::Read};
-use handkite_core::protocol::{DeviceState, LockState};
+use handkite_core::protocol::{DeviceState, ImageFormat, LockState};
 use serde::Deserialize;
 
 #[derive(Clone, Copy)]
@@ -44,7 +44,7 @@ impl Reply {
             (true, _) | (_, Read::Shutdown) => (false, false, false),
             (_, Read::Hello) => (true, false, false),
             (_, Read::Status | Read::Preview(_)) => (false, true, false),
-            (_, Read::Outline | Read::Tree) => (false, false, true),
+            (_, Read::Outline(_) | Read::Tree) => (false, false, true),
         };
         let attachment = match (op, self.error.is_some()) {
             (Read::Preview(0..=2), false) => {
@@ -53,11 +53,16 @@ impl Reply {
                     && (4..=1024 * 1024).contains(&bytes)
             }
             (Read::Preview(_), false) => false,
+            (Read::Outline(ImageFormat::Jpeg), false) if bytes > 0 => {
+                self.png_bytes == 0 && self.jpeg_bytes == Some(bytes) && bytes <= MAX_PNG
+            }
             _ => {
                 self.jpeg_bytes.is_none()
                     && bytes == self.png_bytes
                     && bytes <= MAX_PNG
-                    && (bytes == 0 || matches!(op, Read::Outline) && self.observation.is_some())
+                    && (bytes == 0
+                        || matches!(op, Read::Outline(ImageFormat::Png))
+                            && self.observation.is_some())
             }
         };
         if self.v != 1 || self.id != id || !attachment || shape != expected {
@@ -146,11 +151,19 @@ impl Status {
 
 pub(super) fn check_preview(jpeg: &[u8], level: u8) -> Result<(), Fault> {
     let edge = 480 + 240 * u16::from(level);
+    check_jpeg(jpeg, 960 * 960 * 4, |w, h| w.max(h) <= u32::from(edge))
+}
+
+fn check_jpeg(
+    jpeg: &[u8],
+    limit: usize,
+    dimensions: impl FnOnce(u32, u32) -> bool,
+) -> Result<(), Fault> {
     let mut decoder = jpeg_decoder::Decoder::new(jpeg);
-    decoder.set_max_decoding_buffer_size(960 * 960 * 4);
+    decoder.set_max_decoding_buffer_size(limit);
     decoder.read_info().map_err(|_| Fault::Protocol)?;
     let info = decoder.info().ok_or(Fault::Protocol)?;
-    if info.width.max(info.height) > edge || !jpeg.ends_with(&[0xff, 0xd9]) {
+    if !dimensions(info.width.into(), info.height.into()) || !jpeg.ends_with(&[0xff, 0xd9]) {
         return Err(Fault::Protocol);
     }
     decoder.decode().map_err(|_| Fault::Protocol)?;
@@ -211,11 +224,11 @@ impl Outline {
         self,
         app: &str,
         platform: Platform,
-        png: Option<&[u8]>,
+        image: Option<(ImageFormat, &[u8])>,
     ) -> Result<(DeviceState, String), Fault> {
         let c = self.context;
         let state = device_state(app, platform, &c.bundle, c.foreground, &c.lock)?;
-        if self.mode != if png.is_some() { "outline" } else { "tree" }
+        if self.mode != if image.is_some() { "outline" } else { "tree" }
             || self.elapsed_ms >= 5000
             || !uuid(&self.revision)
             || !(0..=6).contains(&c.orientation)
@@ -224,7 +237,7 @@ impl Outline {
             return Err(Fault::Protocol);
         }
         if !c.foreground {
-            if png.is_none_or(|bytes| !bytes.is_empty())
+            if image.is_none_or(|(_, bytes)| !bytes.is_empty())
                 || !self.nodes.is_empty()
                 || c.width != 0
                 || c.height != 0
@@ -252,9 +265,14 @@ impl Outline {
         }
         let xml = super::projection::render(&self.nodes)?;
         let pixels = |size: u32| (f64::from(size) * c.scale).round() as u32;
-        if let Some(png) = png {
-            if !valid_image(png, (pixels(c.width), pixels(c.height))) {
-                return Err(Fault::Protocol);
+        if let Some((format, bytes)) = image {
+            let expected = (pixels(c.width), pixels(c.height));
+            match format {
+                ImageFormat::Jpeg => {
+                    check_jpeg(bytes, 64 * 1024 * 1024, |w, h| (w, h) == expected)?
+                }
+                ImageFormat::Png if valid_image(bytes, expected) => {}
+                ImageFormat::Png => return Err(Fault::Protocol),
             }
         } else if c.width > 16384 || c.height > 16384 || c.scale < 1.0 {
             return Err(Fault::Protocol);

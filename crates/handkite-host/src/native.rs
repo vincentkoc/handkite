@@ -140,11 +140,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
 
     async fn observe(&mut self, request: Request) -> Result<wire::Reply, Fault> {
         // An old client or one pinned to WDA must never initiate a native capture.
-        let Request::NativeRead { kind, device } = request else {
+        let Request::NativeRead {
+            kind,
+            device,
+            format,
+        } = request
+        else {
             return Err(Fault::ReadOnly);
         };
         if device != self.device {
             return Err(Fault::WrongDevice);
+        }
+        if format.is_some()
+            && !matches!(
+                kind,
+                NativeRead::Observe | NativeRead::ObserveImage | NativeRead::ObserveOutline
+            )
+        {
+            return Err(Fault::ReadOnly);
         }
         if let NativeRead::Preview { level } = kind {
             if level > 2 {
@@ -181,14 +194,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             });
         }
         let tree_only = matches!(kind, NativeRead::ObserveTree);
-        let (reply, png) = self
+        let screenshot_format = format.unwrap_or(ImageFormat::Jpeg);
+        let (reply, image) = self
             .channel
-            .exchange(if tree_only { Read::Tree } else { Read::Outline })
+            .exchange(if tree_only {
+                Read::Tree
+            } else {
+                Read::Outline(screenshot_format)
+            })
             .await?;
         let (state, accessibility_tree) = reply.observation.ok_or(Fault::Protocol)?.validate(
             &self.app,
             self.platform,
-            (!tree_only).then_some(png.as_slice()),
+            (!tree_only).then_some((screenshot_format, image.as_slice())),
         )?;
         let window = window(started)?;
         if tree_only {
@@ -204,8 +222,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 accessibility_tree,
             });
         }
-        let screenshot_format = ImageFormat::Png;
-        let screenshot_base64 = base64::engine::general_purpose::STANDARD.encode(png);
+        let screenshot_base64 = base64::engine::general_purpose::STANDARD.encode(image);
         if matches!(kind, NativeRead::ObserveImage) {
             return Ok(wire::Reply::ObservedImage {
                 observation: WireImageObservation {

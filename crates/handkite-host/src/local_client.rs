@@ -24,11 +24,13 @@ pub(crate) fn native_request(bytes: &[u8]) -> io::Result<Vec<u8>> {
         Request::Observe { device } => (NativeRead::Observe, device),
         Request::ObserveOutline { device } => (NativeRead::ObserveOutline, device),
         Request::NativeRead {
-            kind: NativeRead::ObserveTree,
-            device,
-        } => (NativeRead::ObserveTree, device),
+            kind: NativeRead::Observe | NativeRead::ObserveOutline | NativeRead::ObserveImage,
+            format: Some(_),
+            ..
+        } => return Ok(bytes.to_vec()),
         Request::NativeRead {
-            kind: kind @ NativeRead::Preview { level: 0..=2 },
+            kind: kind @ (NativeRead::Preview { level: 0..=2 } | NativeRead::ObserveTree),
+            format: None,
             device,
         } => (kind, device),
         Request::ObserveImage { device } => (NativeRead::ObserveImage, device),

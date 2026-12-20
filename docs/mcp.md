@@ -23,8 +23,15 @@ capture. `handkite_observe` reads that app while it is in front. Use
 | --- | --- | --- |
 | Check foreground state | `handkite_status` | `{}` |
 | Read text without returning pixels | `handkite_observe` | `{"tree_format":"outline","image":"omit"}` |
-| Inspect the tree and PNG | `handkite_observe` | `{}` |
-| Return only the PNG and metadata | `handkite_observe` | `{"capture":"image_only","tree_format":"omit"}` |
+| Inspect the tree and JPEG | `handkite_observe` | `{}` |
+| Return only the JPEG and metadata | `handkite_observe` | `{"capture":"image_only","tree_format":"omit"}` |
+| Inspect lossless pixels | `handkite_observe` | `{"image_format":"png"}` |
+
+Update the phone Runner before the Mac service. Native screenshots default
+to full-size JPEG at quality 85. Runner verifies the original lossless
+captures before conversion. Older builds may reject the new request and
+close the session. Use `image_format` only with returned images. PNG can
+preserve small text better and can be smaller on flat screens.
 
 Native replies carry `backend=native`, `revision_scope=read_only` and
 an empty `allowed_actions` list. A revision can help compare reads.

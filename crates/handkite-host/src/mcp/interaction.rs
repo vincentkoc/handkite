@@ -136,7 +136,7 @@ pub(super) fn parse_response(
     tool: Tool,
     mut value: Value,
 ) -> Result<(Revision, Action, presentation::Options), ()> {
-    let options = value
+    let options: presentation::Options = value
         .as_object_mut()
         .ok_or(())?
         .remove("response")
@@ -144,6 +144,9 @@ pub(super) fn parse_response(
         .transpose()
         .map_err(|_| ())?
         .unwrap_or_default();
+    if options.image_format.is_some() {
+        return Err(());
+    }
     let (revision, action) = parse(tool, value)?;
     Ok((revision, action, options))
 }

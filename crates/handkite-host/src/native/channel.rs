@@ -1,5 +1,6 @@
 //! One request at a time on an authenticated, per-launch HKR1 connection.
 use super::{Fault, MAX_JSON, MAX_PNG, Reply};
+use handkite_core::protocol::ImageFormat;
 use ring::{aead, hkdf};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Duration, timeout};
@@ -14,7 +15,7 @@ pub(super) enum Read {
     Hello,
     Status,
     Preview(u8),
-    Outline,
+    Outline(ImageFormat),
     Tree,
     Shutdown,
 }
@@ -25,7 +26,10 @@ impl Read {
             Self::Hello => r#""op":"hello""#,
             Self::Status => r#""op":"status""#,
             Self::Preview(level) => &format!(r#""op":"preview","level":{level}"#),
-            Self::Outline => r#""op":"observe","mode":"outline""#,
+            Self::Outline(ImageFormat::Png) => r#""op":"observe","mode":"outline""#,
+            Self::Outline(ImageFormat::Jpeg) => {
+                r#""op":"observe","mode":"outline","format":"jpeg""#
+            }
             Self::Tree => r#""op":"observe","mode":"tree""#,
             Self::Shutdown => r#""op":"shutdown""#,
         };

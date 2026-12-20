@@ -28,6 +28,7 @@ pub enum Request {
     NativeRead {
         kind: NativeRead,
         device: DeviceKey,
+        format: Option<ImageFormat>,
     },
     ObserveAlert {
         device: DeviceKey,
