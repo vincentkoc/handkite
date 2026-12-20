@@ -568,7 +568,7 @@ fn action_delta_uses_its_post_action_capture_and_preserves_the_receipt() {
             .replacen("Example", "Changed", 2)
     );
     let receipt = json!({"accepted":true,"action_kind":"tap"});
-    let token = "0123456789abcdef0123456789abcdef";
+    let token = TEST_LEASE;
     let mut replies = [before, json!({"type":"acquired","lease":token}),
         json!({"type":"acted","receipt":receipt,"after":after,"native_lock":null,"effect":"changed"})].into_iter();
     let mut calls = Vec::new();
@@ -653,10 +653,7 @@ fn element_action_returns_effect_and_delta_in_one_text_payload() {
         options,
     );
     session.acquire(&mut |_| {
-        Ok(serde_json::to_vec(
-            &json!({"type":"acquired","lease":"0123456789abcdef0123456789abcdef"}),
-        )
-        .unwrap())
+        Ok(serde_json::to_vec(&json!({"type":"acquired","lease":TEST_LEASE})).unwrap())
     });
     capture["observation"]["revision"] = json!(4);
     capture["observation"]["accessibility_tree"] = json!(tree.replace("value='A'", "value='AB'"));

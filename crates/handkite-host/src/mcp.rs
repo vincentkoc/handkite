@@ -22,6 +22,9 @@ use response::exchange_reply;
 use session::Session;
 
 #[cfg(test)]
+const TEST_LEASE: &str = "0123456789abcdef0123456789abcdef";
+
+#[cfg(test)]
 mod home_tests;
 #[cfg(test)]
 mod image_tests;

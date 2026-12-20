@@ -18,7 +18,7 @@ fn home_observe_is_fast_then_launch_needs_only_one_app_observe() {
     let mut session = Session::default();
     session.acquire(&mut |_| {
         Ok(serde_json::to_vec(&json!({
-            "type":"acquired","lease":"0123456789abcdef0123456789abcdef"
+            "type":"acquired","lease":TEST_LEASE
         }))
         .unwrap())
     });
@@ -115,7 +115,7 @@ fn only_confirmed_home_reply_seeds_home_hint() {
         let mut session = Session::default();
         session.acquire(&mut |_| {
             Ok(serde_json::to_vec(&json!({
-                "type":"acquired","lease":"0123456789abcdef0123456789abcdef"
+                "type":"acquired","lease":TEST_LEASE
             }))
             .unwrap())
         });

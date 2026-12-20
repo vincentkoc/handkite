@@ -425,7 +425,7 @@ fn interaction_lost_reply_dispatches_once_and_reports_unknown() {
     let mut session = Session::default();
     session.acquire(&mut |_| {
         Ok(serde_json::to_vec(&json!({
-            "type":"acquired", "lease":"0123456789abcdef0123456789abcdef"
+            "type":"acquired", "lease":TEST_LEASE
         }))
         .unwrap())
     });
@@ -733,7 +733,7 @@ fn view_change_diagnostics_are_typed_and_do_not_forward_private_fields() {
         let mut session = Session::default();
         session.acquire(&mut |_| {
             Ok(serde_json::to_vec(&json!({
-                "type":"acquired","lease":"0123456789abcdef0123456789abcdef"
+                "type":"acquired","lease":TEST_LEASE
             }))
             .unwrap())
         });
@@ -838,7 +838,7 @@ fn valid_action_outcomes_preserve_evidence_and_flag_failures_without_replay() {
             let mut session = Session::default();
             session.acquire(&mut |_| {
                 Ok(serde_json::to_vec(&json!({
-                    "type": "acquired", "lease": "0123456789abcdef0123456789abcdef"
+                    "type": "acquired", "lease": TEST_LEASE
                 }))
                 .unwrap())
             });
@@ -1116,7 +1116,7 @@ fn output_failure_still_releases_control() {
 
 #[test]
 fn unexpected_service_replies_cannot_disclose_tokens() {
-    let token = "0123456789abcdef0123456789abcdef";
+    let token = TEST_LEASE;
     let mut session = Session::default();
     let mut replies = vec![
         json!({"type": "acquired", "lease": token}),
@@ -1181,7 +1181,7 @@ fn completed_target_verdict_is_attached_to_the_next_action_without_a_capture() {
         let mut session = Session::default();
         session.acquire(&mut |_| {
             Ok(serde_json::to_vec(&json!({
-                "type":"acquired","lease":"0123456789abcdef0123456789abcdef"
+                "type":"acquired","lease":TEST_LEASE
             }))
             .unwrap())
         });
