@@ -163,6 +163,9 @@ def main():
         "--bin-dir", type=Path, default=Path.home() / "Library/Application Support/Handkite/releases/current"
     )
     parser.add_argument("--allow-taps", action="store_true")
+    parser.add_argument(
+        "--status-only", action="store_true", help="check Runner foreground state without capture"
+    )
     parser.add_argument("--share-screen", action="store_true")
     parser.add_argument("--prefetch", action="store_true", help="refresh targets once on a video change")
     tasks = parser.add_mutually_exclusive_group()
@@ -192,7 +195,9 @@ def main():
     try:
         # asyncio.run joins outstanding to_thread work before Session closes the MCP pipe.
         with Session(mcp) as phone:
-            live = LiveSession(phone, allow_taps=args.allow_taps, limit=args.limit)
+            live = LiveSession(
+                phone, allow_taps=args.allow_taps, limit=args.limit, status_only=args.status_only
+            )
             task = run(live, args.agent, feed, goal, local_first=args.local_first, prefetch=args.prefetch)
             status = asyncio.run(asyncio.wait_for(task, args.seconds))
             print(json.dumps({"status": status, "steps": args.limit - live.remaining}))
