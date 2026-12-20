@@ -45,6 +45,7 @@ enum Route {
 
 pub(super) struct Transport {
     route: Route,
+    native_socket: Option<std::path::PathBuf>,
     id: u64,
     budget: Duration,
 }
@@ -81,6 +82,7 @@ impl Transport {
         let (socket, device, backend) =
             endpoint::resolve_endpoint(endpoint).map_err(|_| invalid())?;
         let caps = endpoint::capabilities_for(backend, caps).map_err(|_| invalid())?;
+        let native_socket = (backend == Backend::Native).then(|| socket.clone());
         let (tx, rx) = mpsc::channel::<Job>();
         // Drive the socket on the same worker as the synchronous callbacks.
         // Routing every readiness wake through the agent loop costs a thread hop.
@@ -128,6 +130,7 @@ impl Transport {
         });
         Ok(Self {
             route: Route::Embedded(tx, worker),
+            native_socket,
             id: 0,
             budget,
         })
@@ -145,6 +148,7 @@ impl Transport {
         let output = BufReader::with_capacity(65536, child.stdout.take().ok_or_else(invalid)?);
         let mut transport = Self {
             route: Route::Pipe(Box::new(child), output),
+            native_socket: None,
             id: 0,
             budget,
         };
@@ -161,6 +165,36 @@ impl Transport {
             .await??;
         }
         Ok(transport)
+    }
+
+    // Live-only read on the same selected endpoint. No new MCP tool or input lease.
+    pub(super) async fn preview(
+        &mut self,
+        device: &str,
+        app: &str,
+        level: u8,
+    ) -> io::Result<String> {
+        let socket = self.native_socket.as_deref().ok_or_else(invalid)?;
+        let request =
+            json!({"method":"native_read","device":device,"kind":{"preview":{"level":level}}});
+        let bytes = serde_json::to_vec(&request)?;
+        let raw = timeout(
+            Duration::from_secs(1),
+            exchange(socket, Backend::Native, &bytes),
+        )
+        .await??;
+        let crate::wire::Reply::Preview {
+            device: key,
+            app: bundle,
+            jpeg,
+        } = serde_json::from_slice(&raw)?
+        else {
+            return Err(invalid());
+        };
+        require(
+            key.as_str() == device && bundle == app && !jpeg.is_empty() && jpeg.len() <= 1_398_104,
+        )?;
+        Ok(jpeg)
     }
 
     pub(super) async fn rpc(&mut self, method: &str, params: Value) -> io::Result<Value> {

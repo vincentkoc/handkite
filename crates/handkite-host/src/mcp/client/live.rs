@@ -2,7 +2,7 @@ use super::{
     Options,
     driver::Driver,
     invalid, object, require,
-    video::Preview,
+    video::{Adaptive, Preview},
     view::{Session, Step, tap},
 };
 use ring::rand::{SecureRandom, SystemRandom};
@@ -107,6 +107,7 @@ struct Agent {
     output: BufReader<ChildStdout>,
     partial: Vec<u8>,
     video: Option<Preview>,
+    native_video: Option<Adaptive>,
     prefetch: bool,
 }
 
@@ -135,7 +136,7 @@ async fn proposal(output: &mut BufReader<ChildStdout>, partial: &mut Vec<u8>) ->
 }
 
 impl Agent {
-    fn start(opt: &Options<'_>, device: &str) -> io::Result<Self> {
+    fn start(opt: &Options<'_>, session: &Session) -> io::Result<Self> {
         let (program, args) = opt.agent.split_first().ok_or_else(invalid)?;
         let mut proc = Command::new(program)
             .args(args)
@@ -146,7 +147,7 @@ impl Agent {
             .spawn()?;
         let input = proc.stdin.take().ok_or_else(invalid)?;
         let output = BufReader::new(proc.stdout.take().ok_or_else(invalid)?);
-        let video = if opt.video {
+        let video = if opt.video && !session.native {
             let dir = match &opt.bin_dir {
                 Some(dir) => dir.clone(),
                 None => std::env::current_exe()?
@@ -154,7 +155,7 @@ impl Agent {
                     .ok_or_else(invalid)?
                     .to_owned(),
             };
-            Some(Preview::start(&dir, device)?)
+            Some(Preview::start(&dir, &session.device)?)
         } else {
             None
         };
@@ -164,6 +165,7 @@ impl Agent {
             output,
             partial: vec![],
             video,
+            native_video: (opt.video && session.native).then(Adaptive::new),
             prefetch: opt.prefetch,
         })
     }
@@ -211,8 +213,7 @@ impl Agent {
         goal: Option<String>,
         more: bool,
     ) -> io::Result<bool> {
-        let mut hello =
-            json!({"type":"hello","version":1,"video":self.video.is_some(),"goal":goal});
+        let mut hello = json!({"type":"hello","version":1,"video":self.video.is_some() || self.native_video.is_some(),"goal":goal});
         if more {
             hello["more"] = json!(true);
         }
@@ -229,11 +230,42 @@ impl Agent {
             if let Some(video) = &mut self.video {
                 video.bind();
             }
+            if let Some(stream) = &mut self.native_video {
+                stream.bind();
+            }
             send(&mut self.input, &view).await?;
             let step = loop {
+                let native = self
+                    .native_video
+                    .as_mut()
+                    .filter(|_| view.get("foreground").is_none());
                 let cmd = tokio::select! {
                     biased;
                     reply = proposal(&mut self.output, &mut self.partial) => reply?,
+                    stream = async {
+                        match native {
+                            Some(stream) => {
+                                tokio::time::sleep_until(stream.due).await;
+                                stream
+                            }
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        let start = tokio::time::Instant::now();
+                        let app = view["app"].as_str().ok_or_else(invalid)?;
+                        let jpeg = phone.transport.preview(&session.device, app, stream.level).await?;
+                        let bytes = jpeg.len();
+                        if let Some((changed, packet)) = stream.packet(jpeg, session.revision) {
+                            if self.prefetch && !prefetched && changed && session.remaining > 1 {
+                                superseded = Some(id);
+                                prefetched = true;
+                                break Step::Refresh;
+                            }
+                            send(&mut self.input, &packet).await?;
+                        }
+                        stream.pace(start, bytes);
+                        continue;
+                    }
                     packet = frame(&mut self.video, session.revision) => {
                         let (changed, packet) = packet?;
                         if self.prefetch && !prefetched && changed && session.remaining > 1 {
@@ -256,7 +288,7 @@ impl Agent {
                 if superseded
                     .as_ref()
                     .is_some_and(|old: &String| cmd["view_id"] == *old)
-                    && matches!(kind, "tap" | "refresh")
+                    && matches!(kind, "tap" | "refresh" | "status")
                 {
                     superseded = None;
                     continue;
@@ -307,7 +339,7 @@ pub(super) async fn run(
             }
         };
         if agent.is_none() {
-            agent = Some(Agent::start(opt, &session.device)?);
+            agent = Some(Agent::start(opt, &session)?);
         }
         let current = agent.as_mut().ok_or_else(invalid)?;
         if current

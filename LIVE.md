@@ -3,7 +3,7 @@
 `handkitectl live` runs the [MCP bridge](docs/mcp.md) and orchestrator
 in one Rust process. It uses the running Mac service and the phone already
 selected in its protected configuration. Only the agent and optional
-video feed run as children. For a read-only agent, start with
+WDA feed run as children. For a read-only agent, start with
 
 ```sh
 bin="$HOME/Library/Application Support/Handkite/releases/current"
@@ -19,15 +19,15 @@ available for compatibility and comparison tests.
 `accessibility_tree` and `tree_format`, with `backend: "native"`, empty
 `targets` and `can_tap: false`. Agents can refresh, advance to the next task
 or stop. The tree can contain private app data. Runner never grants input
-or starts a WDA feed. It rejects `--allow-taps`, `--local-first` and
-`--share-screen` before starting the agent.
+or starts a WDA feed. It rejects `--allow-taps` and `--local-first`.
+Add `--share-screen` to opt into [native video](#connect-a-streaming-provider).
 
 Update Runner before using Live. Each native text view reads one accessibility
 snapshot without taking screenshots. It cannot confirm visual stability.
 Older Runner builds may reject the request and close the connection.
 
 Only [explicit WDA sessions](docs/service.md#use-wda-explicitly) support
-target steps, local paths and the optional video adapter. They require an
+target steps and local paths. They require an
 unlocked USB test phone. Live never switches backends after a refusal.
 
 For a foreground check, pass `--status-only` before `--agent`. Runner
@@ -165,17 +165,40 @@ app launch and permission prompts.
 
 If your agent accepts an updated `view` while thinking, add `--prefetch`
 with `--share-screen`. After the first frame, a changed JPEG can trigger one
-early target refresh before the next tap. This costs one step and reserves
-at least one for input. The new view replaces the old one. Discard any
+early refresh per native task or between WDA taps. This costs one step and
+reserves at least one for the agent. The new view replaces the old one. Discard any
 unfinished decision and wait for a matching frame. A proposal already in
 flight for the superseded view is dropped. No input is carried forward.
 
 ## Connect a streaming provider
 
-`--share-screen` sends the **entire visible display**, including notifications
-and transitions between apps, to the provider. A remote provider may transmit
-or retain that data. Sharing and tap permission are separate. Leave screen
-sharing off around sensitive content. The optional `handkite-feed` binary
+`--share-screen` sends pixels to your agent. **Overlays and notifications
+can appear.** A remote provider may transmit or retain that data. Leave
+screen sharing off around sensitive content.
+
+For native Runner, update both the phone bundle and the Mac service. Run
+a trusted agent that accepts JPEG frames with varying dimensions.
+
+```sh
+"$bin/handkitectl" live --share-screen --prefetch --agent my-agent
+```
+
+Runner checks the selected app around each screenshot. Live requests one
+frame at a time and waits for the agent pipe before requesting another.
+The initial long edge is at most 720 pixels. Slow or large frames reduce
+JPEG quality and size, down to a 480-pixel limit. Sustained fast changes
+can raise the limit to 960. Live targets up to eight captures per second
+and roughly 500 KB/s of base64 data. These are pacing targets, not measured
+throughput. Identical frames slow polling to twice per second and reach
+the agent only as a heartbeat about once per second. A quality change
+alone cannot trigger prefetch.
+
+Preview frames carry the current view revision and never authorize taps.
+A status view pauses video until refresh. `--status-only` cannot be combined
+with video. App loss, refusal or an incompatible Runner ends the stream.
+There is no separate feed process or listener for native video.
+
+Explicit WDA sessions share the entire display. The optional `handkite-feed` binary
 uses the fixed WDA MJPEG service on the configured USB phone. Build it from
 source alongside `handkitectl` or pass `--bin-dir DIR` to select the trusted
 feed directory. No port forwarding or HTTP listener is required.
@@ -190,8 +213,9 @@ factory. The [offline bridge test](tools/test_live_bridge.py) shows the
 required methods, frame timestamps and command events. Your provider owns
 session setup and authorization. Handkite does not read account credentials.
 
-In your provider entry point, pass the verified, full-screen WDA viewport
-width and height in logical points.
+For native video, use `await runMedia({ createMedia })` without a viewport
+and pass the goal with `--task-stdin`. For WDA, supply the verified
+full-screen viewport width and height in logical points.
 
 ```js
 import { runMedia } from "./tools/handkite_media.mjs";

@@ -16,6 +16,83 @@ struct Frame {
     at: Instant,
 }
 
+/// Pull one JPEG at a time. The next request waits for the agent pipe, so
+/// backpressure reduces capture work instead of queuing out-of-date frames.
+pub(super) struct Adaptive {
+    pub due: Instant,
+    pub level: u8,
+    fast: u8,
+    quiet: u8,
+    sequence: u64,
+    previous: Option<(u8, String)>,
+    sent: Instant,
+}
+
+impl Adaptive {
+    pub fn new() -> Self {
+        Self {
+            due: Instant::now(),
+            level: 1,
+            fast: 0,
+            quiet: 0,
+            sequence: 0,
+            previous: None,
+            sent: Instant::now(),
+        }
+    }
+
+    pub fn bind(&mut self) {
+        self.previous = None;
+        self.quiet = 0;
+        self.due = Instant::now();
+    }
+
+    pub fn packet(&mut self, jpeg: String, revision: Option<u64>) -> Option<(bool, Value)> {
+        // A change in encoder settings alone must never trigger a tree refresh.
+        let comparable = self
+            .previous
+            .as_ref()
+            .filter(|(level, _)| *level == self.level);
+        let changed = comparable.is_some_and(|(_, old)| *old != jpeg);
+        if comparable.is_none() || changed {
+            self.sequence += 1;
+            self.quiet = 0;
+        } else {
+            self.quiet = (self.quiet + 1).min(2);
+            if self.sent.elapsed() < Duration::from_secs(1) {
+                return None;
+            }
+        }
+        self.sent = Instant::now();
+        self.previous = Some((self.level, jpeg));
+        Some((
+            changed,
+            json!({"type":"frame","revision":revision,"frame_id":self.sequence,
+            "jpeg":self.previous.as_ref()?.1}),
+        ))
+    }
+
+    pub fn pace(&mut self, start: Instant, bytes: usize) {
+        let cost = start.elapsed();
+        // Aim for at most 8 requests/s and roughly 500 KB/s of encoded frames.
+        let period =
+            Duration::from_millis(125 << self.quiet).max(Duration::from_micros(2 * bytes as u64));
+        self.due = start + period;
+        if cost > Duration::from_millis(200) || bytes > 125_000 {
+            self.level = self.level.saturating_sub(1);
+            self.fast = 0;
+        } else if cost < Duration::from_millis(100) && bytes < 50_000 && self.quiet == 0 {
+            self.fast += 1;
+            if self.fast == 4 {
+                self.level = (self.level + 1).min(2);
+                self.fast = 0;
+            }
+        } else {
+            self.fast = 0;
+        }
+    }
+}
+
 async fn receive(
     stdout: ChildStdout,
     device: String,
@@ -125,5 +202,49 @@ impl Preview {
 
     pub async fn close(mut self) -> io::Result<()> {
         self.child.kill().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn quiet_frames_back_off_and_heartbeat_without_reusing_a_view() {
+        let mut stream = Adaptive::new();
+        let start = Instant::now();
+        let (changed, first) = stream.packet("x".into(), Some(7)).unwrap();
+        assert!(!changed);
+        for period in [250, 500, 500] {
+            assert!(stream.packet("x".into(), Some(7)).is_none());
+            stream.pace(start, 1000);
+            assert_eq!(stream.due - start, Duration::from_millis(period));
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(stream.packet("x".into(), Some(7)), Some((false, first)));
+        assert!(stream.packet("y".into(), Some(7)).unwrap().0);
+        stream.bind();
+        let (changed, rebound) = stream.packet("y".into(), Some(8)).unwrap();
+        assert!(!changed);
+        assert_eq!(rebound["revision"], 8);
+        assert_eq!(rebound["frame_id"], 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pressure_reduces_size_and_rate_without_a_false_prefetch() {
+        let mut stream = Adaptive::new();
+        let start = Instant::now();
+        stream.packet("x".into(), Some(1));
+        stream.pace(start, 150_000);
+        assert_eq!(stream.due - start, Duration::from_millis(300));
+        assert_eq!(stream.level, 0);
+        assert!(!stream.packet("smaller".into(), Some(1)).unwrap().0);
+        for _ in 0..4 {
+            stream.pace(start, 30_000);
+        }
+        assert_eq!(stream.level, 1);
+        tokio::time::advance(Duration::from_millis(210)).await;
+        stream.pace(start, 1000);
+        assert_eq!(stream.level, 0);
     }
 }

@@ -25,13 +25,14 @@ function dimensions(size) {
 
 export class MediaBridge {
   constructor(viewport, send) {
-    this.viewport = dimensions(viewport);
+    this.viewport = viewport === undefined ? undefined : dimensions(viewport);
     this.send = send;
     this.pictures = new WeakMap();
   }
 
   receive(event) {
     if (event.type === "view") {
+      if (!this.viewport && (event.backend !== "native" || event.can_tap !== false)) refuse();
       this.view = event;
       // The encoder can keep sending the previous image while a newer packet
       // arrives. Its old revision can never authorize an action in this view.
@@ -69,6 +70,7 @@ export class MediaBridge {
     }
     if (this.held) refuse();
     if (["computer.wait", "computer.inspect"].includes(cmd.type)) return;
+    if (!this.viewport || this.view?.backend === "native") refuse();
     if (!["computer.move", "computer.click", "computer.tap"].includes(cmd.type)) refuse();
 
     // Use the actual object returned to the encoder. Never choose a nearby timestamp.
