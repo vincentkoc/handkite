@@ -22,7 +22,7 @@ class Session:
                                    "--service"]
         self.timeout = timeout
         self.process = None
-        self.buffer = b""
+        self.buffer = bytearray()
         self.request_id = 0
         self.revision = None
         self.target_revision = None
@@ -65,13 +65,17 @@ class Session:
 
     def _read(self, deadline):
         descriptor = self.process.stdout.fileno()
+        start = 0
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise DriverError("mcp_read_timeout")
-            if b"\n" in self.buffer:
-                line, self.buffer = self.buffer.split(b"\n", 1)
+            end = self.buffer.find(b"\n", start)
+            if end >= 0:
+                line = self.buffer[:end]
+                del self.buffer[:end + 1]
                 return json.loads(line)
+            start = len(self.buffer)
             if not select.select([descriptor], [], [], remaining)[0]:
                 raise DriverError("mcp_read_timeout")
             try:
@@ -80,7 +84,7 @@ class Session:
                 continue
             if not data:
                 raise DriverError("mcp_eof")
-            self.buffer += data
+            self.buffer.extend(data)
             if len(self.buffer) > 16 * 1024 * 1024:
                 raise DriverError("mcp_frame_limit")
 

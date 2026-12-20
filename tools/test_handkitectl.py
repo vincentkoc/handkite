@@ -2,7 +2,7 @@ import json
 import sys
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from handkitectl import DriverError, Session
 
@@ -23,6 +23,30 @@ class Fake(Session):
 
 
 class DriverTests(unittest.TestCase):
+    def test_fragmented_reply_keeps_the_next_line_and_split_utf8(self):
+        session = Session()
+        session.process = Mock()
+        first = {"text": "a" * 65536 + "🪁\n"}
+        data = json.dumps(first, ensure_ascii=False).encode()
+        cut = data.index("🪁".encode()) + 1
+        chunks = [data[:65536], data[65536:cut], BlockingIOError(), data[cut:] + b'\n{"id":2}\n']
+        with patch("handkitectl.select.select", return_value=([1], [], [])), \
+                patch("handkitectl.os.read", side_effect=chunks) as read:
+            deadline = time.monotonic() + 5
+            self.assertEqual(session._read(deadline), first)
+            self.assertEqual(session._read(deadline), {"id": 2})
+            self.assertEqual(read.call_count, len(chunks))
+            self.assertFalse(session.buffer)
+
+    def test_fragmented_reply_still_enforces_frame_limit(self):
+        session = Session()
+        session.process = Mock()
+        session.buffer.extend(b" " * (16 * 1024 * 1024))
+        with patch("handkitectl.select.select", return_value=([1], [], [])), \
+                patch("handkitectl.os.read", return_value=b"\n"), \
+                self.assertRaisesRegex(DriverError, "mcp_frame_limit"):
+            session._read(time.monotonic() + 5)
+
     def test_native_reads_default_to_outlines_without_input_authority(self):
         session = Fake([result({"metadata": {"revision": 4, "revision_scope": "read_only"}})])
         self.assertEqual(session.command[1:], ["--service"])
