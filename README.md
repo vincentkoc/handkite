@@ -6,9 +6,10 @@ Handkite connects a Mac to one iPhone over USB. **Handkite Runner is the
 default.** Check whether your app is in front, read its accessibility
 tree and inspect a screenshot from the CLI or an MCP client.
 
-The native iPhone session is read-only. The Runner cannot verify that
+The default native service is read-only. Its XCTest driver cannot verify that
 a physical phone is unlocked, so it grants no control lease or input
-targets. Handkite never falls back to another backend after a refusal.
+targets. For supervised input use [Attended Live](LIVE.md#attended-live)
+with the separate paired Runner host. Handkite never falls back to another backend after a refusal.
 
 ## What goes where?
 
