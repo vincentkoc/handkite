@@ -936,6 +936,12 @@ mod tests {
         assert_eq!(tools[0]["name"], "handkite_status");
         assert_eq!(tools[1]["name"], "handkite_observe");
         assert!(
+            tools[1]["inputSchema"]["properties"]["image"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("without screenshots")
+        );
+        assert!(
             tools[1]["inputSchema"]["properties"]
                 .get("targets")
                 .is_none()
