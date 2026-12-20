@@ -26,6 +26,7 @@ pub(super) struct Reply {
     v: u8,
     id: u64,
     png_bytes: usize,
+    jpeg_bytes: Option<usize>,
     pub error: Option<String>,
     pub hello: Option<Hello>,
     pub status: Option<Status>,
@@ -42,16 +43,24 @@ impl Reply {
         let expected = match (self.error.is_some(), op) {
             (true, _) | (_, Read::Shutdown) => (false, false, false),
             (_, Read::Hello) => (true, false, false),
-            (_, Read::Status) => (false, true, false),
+            (_, Read::Status | Read::Preview(_)) => (false, true, false),
             (_, Read::Outline | Read::Tree) => (false, false, true),
         };
-        if self.v != 1
-            || self.id != id
-            || bytes != self.png_bytes
-            || bytes > MAX_PNG
-            || (bytes != 0 && (self.observation.is_none() || matches!(op, Read::Tree)))
-            || shape != expected
-        {
+        let attachment = match (op, self.error.is_some()) {
+            (Read::Preview(0..=2), false) => {
+                self.png_bytes == 0
+                    && self.jpeg_bytes == Some(bytes)
+                    && (4..=1024 * 1024).contains(&bytes)
+            }
+            (Read::Preview(_), false) => false,
+            _ => {
+                self.jpeg_bytes.is_none()
+                    && bytes == self.png_bytes
+                    && bytes <= MAX_PNG
+                    && (bytes == 0 || matches!(op, Read::Outline) && self.observation.is_some())
+            }
+        };
+        if self.v != 1 || self.id != id || !attachment || shape != expected {
             return Err(Fault::Protocol);
         }
         Ok(())
@@ -133,6 +142,19 @@ impl Status {
     pub fn state(self, app: &str, platform: Platform) -> Result<DeviceState, Fault> {
         device_state(app, platform, &self.bundle, self.foreground, &self.lock)
     }
+}
+
+pub(super) fn check_preview(jpeg: &[u8], level: u8) -> Result<(), Fault> {
+    let edge = 480 + 240 * u16::from(level);
+    let mut decoder = jpeg_decoder::Decoder::new(jpeg);
+    decoder.set_max_decoding_buffer_size(960 * 960 * 4);
+    decoder.read_info().map_err(|_| Fault::Protocol)?;
+    let info = decoder.info().ok_or(Fault::Protocol)?;
+    if info.width.max(info.height) > edge || !jpeg.ends_with(&[0xff, 0xd9]) {
+        return Err(Fault::Protocol);
+    }
+    decoder.decode().map_err(|_| Fault::Protocol)?;
+    Ok(())
 }
 
 #[derive(Deserialize)]

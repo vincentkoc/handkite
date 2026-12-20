@@ -13,6 +13,7 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) enum Read {
     Hello,
     Status,
+    Preview(u8),
     Outline,
     Tree,
     Shutdown,
@@ -23,6 +24,7 @@ impl Read {
         let fields = match self {
             Self::Hello => r#""op":"hello""#,
             Self::Status => r#""op":"status""#,
+            Self::Preview(level) => &format!(r#""op":"preview","level":{level}"#),
             Self::Outline => r#""op":"observe","mode":"outline""#,
             Self::Tree => r#""op":"observe","mode":"tree""#,
             Self::Shutdown => r#""op":"shutdown""#,

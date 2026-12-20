@@ -146,6 +146,23 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         if device != self.device {
             return Err(Fault::WrongDevice);
         }
+        if let NativeRead::Preview { level } = kind {
+            if level > 2 {
+                return Err(Fault::ReadOnly);
+            }
+            let (reply, jpeg) = self.channel.exchange(Read::Preview(level)).await?;
+            let state = reply
+                .status
+                .ok_or(Fault::Protocol)?
+                .state(&self.app, self.platform)?;
+            let app = state.foreground_app.ok_or(Fault::Inactive)?;
+            model::check_preview(&jpeg, level)?;
+            return Ok(wire::Reply::Preview {
+                device,
+                app,
+                jpeg: base64::engine::general_purpose::STANDARD.encode(jpeg),
+            });
+        }
         let started = now_ms()?;
         let backend = Some(Backend::Native);
         let revision = self.revision.next().map_err(|_| Fault::Protocol)?;

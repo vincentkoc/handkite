@@ -27,6 +27,10 @@ pub(crate) fn native_request(bytes: &[u8]) -> io::Result<Vec<u8>> {
             kind: NativeRead::ObserveTree,
             device,
         } => (NativeRead::ObserveTree, device),
+        Request::NativeRead {
+            kind: kind @ NativeRead::Preview { level: 0..=2 },
+            device,
+        } => (kind, device),
         Request::ObserveImage { device } => (NativeRead::ObserveImage, device),
         _ => {
             return Err(io::Error::new(

@@ -13,6 +13,7 @@ use std::time::Duration;
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NativeRead {
+    Preview { level: u8 },
     Status,
     Observe,
     ObserveOutline,
@@ -96,6 +97,11 @@ pub enum Request {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Reply {
+    Preview {
+        device: DeviceKey,
+        app: String,
+        jpeg: String,
+    },
     ObservedAlert {
         status: WireStatus,
         alert: handkite_core::controller::AlertDescriptor,

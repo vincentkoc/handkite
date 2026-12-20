@@ -9,7 +9,7 @@ pub(super) enum Step {
 }
 
 pub(super) struct Session {
-    native: bool,
+    pub native: bool,
     status: bool,
     taps: bool,
     app: Option<String>,
@@ -30,7 +30,7 @@ impl Session {
         require(tools.contains("handkite_observe"))?;
         let native = tools.len() == 2 && tools.contains("handkite_status");
         if native {
-            require(!(opt.video || opt.local || opt.taps))?;
+            require(!(opt.local || opt.taps))?;
         } else {
             require(!opt.status)?;
         }

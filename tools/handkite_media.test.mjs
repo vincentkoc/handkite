@@ -17,6 +17,20 @@ async function setup(targets = [target]) {
   return { media, bridge, actions };
 }
 
+test("native preview accepts changing JPEG sizes without a control viewport", async () => {
+  const bridge = new MediaBridge(undefined, () => assert.fail("unexpected input"));
+  const view = { type: "view", backend: "native", revision: 7, can_tap: false, targets: [] };
+  bridge.receive(view);
+  bridge.receive(packet);
+  assert.equal((await bridge.source()).length, 3);
+  bridge.receive({ ...packet, frame_id: 4, jpeg: "YWJjZA==" });
+  assert.equal((await bridge.source()).length, 4);
+  assert.throws(() => bridge.handle(event(), {}));
+  assert.throws(() => bridge.receive({ ...view, can_tap: true }));
+  assert.throws(() => bridge.receive({ ...view, backend: "wda" }));
+  assert.equal(bridge.handle(event({ type: "computer.finish" }), {}), "stop");
+});
+
 test("a named frame and a unique hit produce one opaque native proposal", async () => {
   const { media, bridge, actions } = await setup();
   bridge.handle(event(), media);

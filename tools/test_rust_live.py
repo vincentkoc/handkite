@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from test_handkite_live import FEED, PROGRAM
-from test_live_bridge import Counter, MCP, MEDIA
+from test_live_bridge import MCP, MEDIA, Counter
 from test_live_session import TARGET
 
 CLI = MCP.with_name("handkitectl")
@@ -151,8 +151,79 @@ send(dict(type="stop"))
 """)
         self.assertEqual([r["kind"] for r in self.counter.requests], ["status", "status"])
 
+    def previews(self, app="example.app", device="phone"):
+        original = self.counter.reply
+
+        def reply(request):
+            if isinstance(request.get("kind"), dict):
+                self.counter.requests.append(request)
+                self.assertIn(request["kind"]["preview"]["level"], range(3))
+                n = len(self.counter.requests)
+                return {
+                    "type": "preview",
+                    "device": device,
+                    "app": app,
+                    "jpeg": "/9j/2Q==" if n == 2 else "/9gA/9k=",
+                }
+            return original(request)
+
+        self.counter.reply = reply
+
+    async def test_native_preview_rebinds_after_one_change_without_a_feed_binary(self):
+        self.previews()
+        rows = await self.run_cli(
+            "--share-screen",
+            "--prefetch",
+            "--limit",
+            "2",
+            agent=READ
+            + """
+assert hello["video"] and not v["can_tap"]
+first = read()
+assert first["type"] == "frame" and first["revision"] == v["revision"]
+fresh = read()
+assert fresh["type"] == "view" and fresh["revision"] > v["revision"]
+propose("refresh", v)
+frame = read()
+assert frame["revision"] == fresh["revision"] and frame["frame_id"] > first["frame_id"]
+propose("status", fresh)
+status = read()
+assert status["foreground"] and "accessibility_tree" not in status
+send({"type":"stop"})
+""",
+        )
+        self.assertEqual(rows, [{"status": "agent_stopped", "steps": 2}])
+        self.assertEqual(set(self.methods()), {"native_read"})
+        kinds = [r["kind"] for r in self.counter.requests if isinstance(r["kind"], str)]
+        self.assertEqual(kinds, ["observe_tree", "observe_tree", "status"])
+
+    @unittest.skipUnless(shutil.which("node"), "install Node for the media fixture")
+    async def test_native_media_adapter_reuses_one_stream_without_a_viewport(self):
+        self.previews()
+        media = MEDIA.replace("viewport: [100, 200], ", "").replace("computer.click", "computer.inspect")
+        rows = await self.run_cli(
+            "--share-screen",
+            "--tasks-stdin",
+            "--agent",
+            "node",
+            "--input-type=module",
+            "-e",
+            media,
+            data="Add once\nAdd again\n",
+        )
+        self.assertEqual(rows, [{"status": "agent_stopped", "steps": 1}])
+        self.assertEqual(set(self.methods()), {"native_read"})
+        self.assertEqual(sum(r["kind"] == "observe_tree" for r in self.counter.requests), 2)
+
+    async def test_native_preview_rejects_another_app_or_device_without_fallback(self):
+        for mismatch in ({"app": "wrong"}, {"device": "other"}):
+            self.counter = Counter()
+            self.previews(**mismatch)
+            await self.run_cli("--share-screen", agent=READ + '\nread()\nsend({"type":"stop"})', fail=True)
+            self.assertEqual(self.methods(), ["native_read", "native_read"])
+
     async def test_runner_actions_and_invalid_batches_fail_before_dispatch(self):
-        for args in (["--allow-taps"], ["--share-screen"], ["--prefetch"], ["--limit", "0"],
+        for args in (["--allow-taps"], ["--share-screen", "--status-only"], ["--prefetch"], ["--limit", "0"],
                      ["--local-first", "--task-stdin"]):
             await self.run_cli(*args, agent=READ, fail=True, data='{"app":"a","path":[],"expect":"b"}\n')
         await self.run_cli("--local-first", "--task-stdin", data='["example.app", [], "Add"]',
@@ -174,7 +245,7 @@ send(dict(type="stop"))
             self.assertEqual(self.methods(), ["acquire", "observe_targets", "release"])
 
     async def test_local_path_and_handoff(self):
-        path = dict(app="example.app", path=["Add"], expect="Add")
+        path = {"app": "example.app", "path": ["Add"], "expect": "Add"}
         rows = await self.run_cli("--task-stdin", "--local-first", "--allow-taps",
                                   data=json.dumps(path), wda=True)
         self.assertEqual(rows, [{"status": "path_matched", "steps": 1}])

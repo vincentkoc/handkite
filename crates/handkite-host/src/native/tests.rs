@@ -40,6 +40,29 @@ fn checked(body: Value, png: &[u8]) -> Result<(DeviceState, String), Fault> {
 }
 
 #[test]
+fn preview_requires_an_exclusive_bounded_jpeg_attachment() {
+    let packet = json!({"v":1,"id":2,"pngBytes":0,"jpegBytes":7,
+        "status":{"bundle":APP,"foreground":true,"lock":"unknown"}});
+    let reply: Reply = serde_json::from_value(packet.clone()).unwrap();
+    assert!(reply.check(Read::Preview(1), 2, 7).is_ok());
+    assert!(reply.check(Read::Preview(3), 2, 7).is_err());
+    assert!(reply.check(Read::Preview(1), 2, 6).is_err());
+    assert!(reply.check(Read::Status, 2, 7).is_err());
+    for (field, size) in [
+        ("pngBytes", 7),
+        ("jpegBytes", 0),
+        ("jpegBytes", 1024 * 1024 + 1),
+    ] {
+        let mut malformed = packet.clone();
+        malformed[field] = json!(size);
+        let reply: Reply = serde_json::from_value(malformed).unwrap();
+        assert!(reply.check(Read::Preview(1), 2, size).is_err());
+    }
+    assert!(model::check_preview(&sample(), 1).is_err());
+    assert!(model::check_preview(&[0xff, 0xd8, 0xff, 0xd9], 1).is_err());
+}
+
+#[test]
 fn tree_reads_require_the_requested_mode_and_forbid_attachments() {
     let mut body = outline();
     body["mode"] = json!("tree");

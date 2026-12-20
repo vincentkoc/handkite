@@ -63,8 +63,9 @@ agent, run `"$bin/handkitectl" live --agent PROGRAM`. Both use the Rust
 bridge in-process. Neither command requires Python.
 
 [Handkite Live](LIVE.md) keeps an agent connected across a bounded batch
-of tasks. Runner supplies read-only app views. Explicit WDA sessions
-also support target steps, exact-label paths and optional USB video.
+of tasks. Runner supplies read-only app views and optional adaptive JPEG
+video with `--share-screen`. Explicit WDA sessions also support target
+steps, exact-label paths and USB video.
 
 ## Existing WDA installations
 
