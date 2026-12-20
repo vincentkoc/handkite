@@ -19,8 +19,8 @@ pub(super) fn command(args: &[String]) -> Result<(), &'static str> {
     if flag != "--config" {
         return Err("refused reason=invalid_arguments");
     }
-    let binding =
-        host_config::load(Path::new(path)).map_err(|_| "refused reason=configuration_invalid")?;
+    let binding = host_config::load_wda(Path::new(path))
+        .map_err(|_| "refused reason=configuration_invalid")?;
     let mut live = Live::new(binding.usb_id.clone()).map_err(Refusal::message)?;
     let summary = inspect(&mut live, &binding.usb_id).map_err(Refusal::message)?;
     println!("{}", summary.line());

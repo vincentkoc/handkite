@@ -11,6 +11,10 @@ struct Config(PathBuf);
 
 impl Config {
     fn new(key: &str) -> Self {
+        Self::with_backend(key, Some("wda"))
+    }
+
+    fn with_backend(key: &str, backend: Option<&str>) -> Self {
         let path = std::env::temp_dir().join(format!(
             "handkite-unlock-config-{}-{}",
             std::process::id(),
@@ -22,7 +26,11 @@ impl Config {
             .mode(0o600)
             .open(&path)
             .unwrap();
-        write!(file, r#"{{"device_key":"{key}","usb_id":"fixture-usb"}}"#).unwrap();
+        let mut data = serde_json::json!({"device_key":key, "usb_id":"fixture-usb"});
+        if let Some(backend) = backend {
+            data["backend"] = backend.into();
+        }
+        write!(file, "{data}").unwrap();
         Self(path)
     }
 
@@ -107,6 +115,19 @@ fn owned_session_requires_fixed_protected_config_before_stdin_or_device_work() {
         String::from_utf8(output.stderr).unwrap(),
         "handkite-unlock-once: unlock_idle=refused reason=protected_config_required\n"
     );
+}
+
+#[test]
+fn native_and_unspecified_backends_refuse_legacy_input_before_state_access() {
+    for backend in [None, Some("native")] {
+        let output = Config::with_backend("phone", backend).run(&[]);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            output.stderr,
+            b"handkite-unlock-once: this command requires backend wda\n"
+        );
+    }
 }
 
 #[test]

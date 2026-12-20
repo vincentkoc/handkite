@@ -49,7 +49,7 @@ fn options(args: &[String]) -> Result<(HardwareId, bool), &'static str> {
         }
         _ => return Err("refused reason=invalid_arguments"),
     };
-    let expected = host_config::load(Path::new(path))
+    let expected = host_config::load_wda(Path::new(path))
         .map_err(|_| "refused reason=configuration_invalid")?
         .usb_id;
     Ok((expected, supervised))

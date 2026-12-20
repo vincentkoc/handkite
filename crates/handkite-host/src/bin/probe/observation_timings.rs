@@ -17,7 +17,7 @@ pub(super) fn command(args: &[String]) -> Result<(), &'static str> {
     if flag != "--config" {
         return Err("invalid_arguments");
     }
-    let binding = host_config::load(Path::new(path)).map_err(|_| "configuration_invalid")?;
+    let binding = host_config::load_wda(Path::new(path)).map_err(|_| "configuration_invalid")?;
     let capture = RefCell::new(CaptureTimings::default());
     let adapter = MeasuredAdapter {
         inner: WdaAdapter::new(binding.usb_id.clone()).map_err(|_| "adapter_unavailable")?,

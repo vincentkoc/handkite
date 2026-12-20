@@ -46,7 +46,7 @@ pub(super) fn command(args: &[String]) -> Result<(), &'static str> {
     if flag != "--config" {
         return Err("refused reason=invalid_arguments");
     }
-    let expected = host_config::load(Path::new(path))
+    let expected = host_config::load_wda(Path::new(path))
         .map_err(|_| "refused reason=configuration_invalid")?
         .usb_id;
     let mut live = Live::new(expected).map_err(Refusal::message)?;

@@ -59,7 +59,7 @@ fn run() -> Result<(), String> {
             coordinate_pin_taps,
         );
     }
-    let binding = host_config::load(Path::new(&args[2])).map_err(str::to_owned)?;
+    let binding = host_config::load_wda(Path::new(&args[2])).map_err(str::to_owned)?;
     if binding.key.as_str() != unlock_state::SELECTED_DEVICE_KEY {
         return Err("PIN entry requires the selected device key phone".into());
     }

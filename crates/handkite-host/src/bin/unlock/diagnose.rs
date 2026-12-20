@@ -60,7 +60,7 @@ fn run_mode(path: &Path, prepares: bool) -> Result<(), String> {
     let config = install_config::load_protected_config(owner.layout())
         .map_err(|_| "preparation=refused phase=setup reason=protected_config_unavailable")?;
     let runner_id = config
-        .wda_runner_bundle_id()
+        .selected_wda_runner_bundle_id()
         .ok_or("preparation=refused phase=setup reason=runner_unconfigured")?;
     let binding = config.binding().clone();
     if binding.key.as_str() != unlock_state::SELECTED_DEVICE_KEY {

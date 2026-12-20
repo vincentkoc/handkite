@@ -9,7 +9,7 @@ pub(super) fn command(args: &[String]) -> Result<(), &'static str> {
     if flag != "--config" {
         return Err("invalid_arguments");
     }
-    let binding = host_config::load(Path::new(path)).map_err(|_| "configuration_invalid")?;
+    let binding = host_config::load_wda(Path::new(path)).map_err(|_| "configuration_invalid")?;
     let summary = super::lock_ui_attrs::with_locked_xml(binding.usb_id, parse)?;
     println!("{}", summary.line());
     Ok(())

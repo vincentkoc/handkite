@@ -310,7 +310,7 @@ pub(super) fn command(args: &[String]) -> Result<(), &'static str> {
 
 fn options(args: &[String]) -> Result<(HardwareId, Transport), &'static str> {
     let (config, transport) = option_syntax(args)?;
-    let binding = host_config::load(config).map_err(|_| "configuration_invalid")?;
+    let binding = host_config::load_wda(config).map_err(|_| "configuration_invalid")?;
     Ok((binding.usb_id, transport))
 }
 
@@ -379,7 +379,7 @@ fn owned_trial(
     let config = install_config::load_protected_config(owner.layout())
         .map_err(|_| "refused reason=protected_config_unavailable")?;
     let runner_id = config
-        .wda_runner_bundle_id()
+        .selected_wda_runner_bundle_id()
         .ok_or("refused reason=runner_unconfigured")?;
     let expected = config.binding().usb_id.clone();
     owner

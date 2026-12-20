@@ -31,7 +31,7 @@ pub(super) fn run(path: &Path, supervised: bool, coordinate: bool) -> Result<(),
     let config = install_config::load_protected_config(owner.layout())
         .map_err(|_| "unlock_idle=refused reason=protected_config_unavailable")?;
     let runner_id = config
-        .wda_runner_bundle_id()
+        .selected_wda_runner_bundle_id()
         .ok_or("unlock_idle=refused reason=runner_unconfigured")?;
     let binding = config.binding().clone();
     if binding.key.as_str() != unlock_state::SELECTED_DEVICE_KEY {

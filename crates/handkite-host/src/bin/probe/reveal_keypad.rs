@@ -79,7 +79,7 @@ pub(super) fn command(args: &[String]) -> Result<(), &'static str> {
     if flag != "--config" {
         return Err("invalid_arguments");
     }
-    let binding = host_config::load(Path::new(path)).map_err(|_| "configuration_invalid")?;
+    let binding = host_config::load_wda(Path::new(path)).map_err(|_| "configuration_invalid")?;
     let mut live = Live::new(binding.usb_id.clone()).map_err(|r| Error::Refused(r).message())?;
     run(&mut live, &binding.usb_id).map_err(Error::message)?;
     println!("reveal_keypad=confirmed");

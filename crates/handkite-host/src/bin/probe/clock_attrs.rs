@@ -12,7 +12,7 @@ pub(super) fn command(args: &[String]) -> Result<(), &'static str> {
     if flag != "--config" {
         return Err("invalid_arguments");
     }
-    let binding = host_config::load(Path::new(path)).map_err(|_| "configuration_invalid")?;
+    let binding = host_config::load_wda(Path::new(path)).map_err(|_| "configuration_invalid")?;
     let mut adapter = WdaAdapter::new(binding.usb_id.clone()).map_err(|_| "refused")?;
     adapter.identities().map_err(|_| "refused")?;
     if native_lock::query(&binding.usb_id).state != LockState::Unlocked {

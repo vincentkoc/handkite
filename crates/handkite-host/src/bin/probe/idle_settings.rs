@@ -13,8 +13,8 @@ fn pinned_usb(args: &[String]) -> Result<PinnedUsb, &'static str> {
     if flag != "--config" {
         return Err("refused reason=invalid_arguments");
     }
-    let binding =
-        host_config::load(Path::new(path)).map_err(|_| "refused reason=configuration_invalid")?;
+    let binding = host_config::load_wda(Path::new(path))
+        .map_err(|_| "refused reason=configuration_invalid")?;
     Ok(PinnedUsb::new(binding.usb_id))
 }
 
