@@ -39,6 +39,12 @@ impl DeviceAdapter for Adapter {
         })
     }
 
+    fn observe_navigation(&mut self) -> Result<RawObservation, AdapterError> {
+        let mut frame = self.observe()?;
+        frame.accessibility_tree.clear();
+        Ok(frame)
+    }
+
     fn execute(
         &mut self,
         action: &Action,
@@ -110,7 +116,7 @@ fn status(controller: &Controller<Adapter>) -> Reply {
 }
 
 #[test]
-fn status_is_one_full_capture_with_only_exact_metadata_on_the_wire() {
+fn status_is_one_navigation_capture_with_only_exact_metadata_on_the_wire() {
     let (controller, capture) = fixture();
     let expected = serde_json::to_value(WireStatus::from(
         capture.lock().unwrap().observation.clone(),
@@ -126,11 +132,45 @@ fn status_is_one_full_capture_with_only_exact_metadata_on_the_wire() {
 }
 
 #[test]
-fn status_retains_the_complete_revision_for_action_comparison() {
+fn status_does_not_authorize_an_action_requiring_a_full_capture() {
+    let (controller, capture) = fixture();
+    let Reply::Status { status } = status(&controller) else {
+        panic!("status failed")
+    };
+    let lease = controller
+        .acquire("fixture".into(), Duration::from_secs(30))
+        .unwrap();
+    let reply = dispatch(
+        &controller,
+        Request::Act {
+            capture: CaptureMode::Paired,
+            pacing: None,
+            owner: "fixture".into(),
+            lease,
+            request: ActionRequest {
+                device: status.device,
+                expected_revision: Some(status.revision),
+                action: Action::Home,
+            },
+        },
+    );
+    assert!(matches!(reply, Reply::Error { code, .. } if code == "StaleRevision"));
+    let capture = capture.lock().unwrap();
+    assert_eq!(capture.captures, 1);
+    assert_eq!(capture.actions, 0);
+}
+
+#[test]
+fn observe_retains_the_complete_revision_for_action_comparison() {
     for change in ["none", "tree", "image"] {
         let (controller, capture) = fixture();
-        let Reply::Status { status: first } = status(&controller) else {
-            panic!("status failed")
+        let Reply::Observed { observation: first } = dispatch(
+            &controller,
+            Request::Observe {
+                device: DeviceKey::new("phone").unwrap(),
+            },
+        ) else {
+            panic!("observe failed")
         };
         {
             let mut capture = capture.lock().unwrap();

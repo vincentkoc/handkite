@@ -227,7 +227,9 @@ mod tests {
                 Err(FieldError::Session)
             );
             assert_eq!(wda.queries.get(), usize::from(index == 4));
-            assert_eq!(wda.calls.get(), index + 1);
+            // Each validation starts both read-only checks together, even
+            // if the status reply already reports a different session.
+            assert_eq!(wda.calls.get(), index + 2);
         }
         for index in [2, 3] {
             let wda = script();
