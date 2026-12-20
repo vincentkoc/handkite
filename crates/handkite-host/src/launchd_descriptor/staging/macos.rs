@@ -68,7 +68,7 @@ struct Inputs<'held, 'lock> {
 impl Inputs<'_, '_> {
     fn custody(&mut self) -> Result<(), &'static str> {
         self.config.revalidate_for_owner(self.owner)?;
-        if self.config.wda_runner_bundle_id().is_none() {
+        if !self.config.service_runner_configured() {
             return Err("configured runner ID required");
         }
         self.release.revalidate_custody()?;

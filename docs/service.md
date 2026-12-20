@@ -12,7 +12,7 @@ are relative to `Library/Application Support/Handkite` in that home.
 
 | Path | Purpose |
 | --- | --- |
-| `config/host.json` | One selected device and its installed WDA runner |
+| `config/host.json` | One selected device, backend and target |
 | `releases/` and `releases/current` | Versioned host binaries and the selected release |
 | `runtime/handkite.sock` | Local service socket |
 | `runtime/handkite.lock` | Exclusive process lock |
@@ -30,17 +30,21 @@ device and runner identifiers.
 {
   "device_key": "phone",
   "usb_id": "<selected USB device ID>",
-  "wda_runner_bundle_id": "com.example.HandkiteRunner.xctrunner"
+  "backend": "native",
+  "runner_bundle_id": "org.example.Kite.Tests.xctrunner",
+  "target_bundle_id": "org.example.Sample"
 }
 ```
 
-Use the full installed **WDA** bundle ID including its team suffix if
-present. The ID is different from both the Home Screen name and the
-test plug-in ID. Omit `wda_runner_bundle_id` only for an externally
-managed WDA. An explicit `null` is invalid.
+Use the full native wrapper ID ending in `.Tests.xctrunner`. The
+`target_bundle_id` identifies an installed, authorized third-party app.
+Never point it at an Apple system app, Runner Fixture or the test plug-in.
+Omitting `backend` selects `native`. A missing native pair stops startup
+before device access, even if an old WDA ID is present.
 
-For owned startup, check the protected layout from the selected release.
-This check requires a configured runner ID.
+## Start Handkite Runner
+
+Check the layout without starting XCTest or contacting the phone.
 
 ```sh
 root="$HOME/Library/Application Support/Handkite"
@@ -48,34 +52,68 @@ bin="$root/releases/current"
 "$bin/handkited" --check-service-layout
 ```
 
-Expect `service_layout=ready`. This checks paths and configuration.
-It never starts XCTest, opens the phone or verifies an installed build.
-An explicit `--check --config` diagnostic has different file checks.
+Expect `service_layout=ready`. This checks the configuration and local
+paths. The phone still needs the matching development-signed Runner and
+the target app. Use a build that supports HKR1 `status`.
 
-## Choose who starts WDA
+Open the target on the phone. For a foreground session with exclusive
+ownership, run `"$bin/handkited"` in one terminal. The managed launchd
+descriptor uses `--service` and reads the same config. Use an existing
+service if it already owns the phone.
 
-| Mode | Use it when | Behavior |
-| --- | --- | --- |
-| `handkited --owned-wda` | You installed the [verified runner](../tools/wda/README.md) | Starts the selected XCTest and a fresh WDA session. |
-| `handkited` | Another trusted operator already runs WDA | Attaches to an existing ready session on the selected USB route. |
-
-If launchd already owns the service, connect to it. For a foreground run
-with exclusive ownership, start the daemon in one terminal.
-
-```sh
-"$HOME/Library/Application Support/Handkite/releases/current/handkited" --owned-wda
-```
-
-From another terminal, use the [status example](../README.md#get-connected)
-or request an observation summary. Replace `phone` if you chose another key.
+The daemon starts only `RunnerTests/testServe`, authenticates a fresh
+per-run session over USB and verifies app identity and platform. Its
+readiness check takes no screenshot. No passcode, listening URL or key
+goes in the config. In another terminal, run the following commands.
 
 ```sh
-root="$HOME/Library/Application Support/Handkite"
-"$root/releases/current/handkitectl" --socket "$root/runtime/handkite.sock" observe phone
+bin="$HOME/Library/Application Support/Handkite/releases/current"
+"$bin/handkitectl" --service status
+"$bin/handkitectl" --service observe
 ```
 
-`observe` prints a summary. The lower-level `request` command returns the
-entire response, which can include sensitive accessibility text or images.
+Expect `backend=native read_only=true`. A physical Runner reports
+`lock=uncertain`. A foreground app does not prove an unlocked phone.
+Observation requires that app in front and matching screenshots and
+context. There is no native alert, navigation, target or input command.
+The low-level `--socket PATH request` command accepts only reads and
+returns the entire response, which can include private text and images.
+Use `--wda-socket PATH request` only with a WDA service. An older WDA
+client cannot request a screen capture from the native service.
+
+The iOS listener has a 60-second idle limit and a 15-minute session
+limit. When the session ends the foreground daemon stops. A managed
+service follows its launchd restart policy. Check ownership before
+starting a fresh session. A lost session never initiates a WDA connection.
+
+## Use WDA explicitly
+
+For legacy input workflows, stop the current owner and verify cleanup.
+Install the [verified WDA build](../tools/wda/README.md) and select it
+in the protected config. The native and WDA builds share an iOS display
+name. Keep their identifiers distinct.
+
+```json
+{
+  "device_key": "phone",
+  "usb_id": "<selected USB device ID>",
+  "backend": "wda",
+  "wda_runner_bundle_id": "org.example.Legacy.xctrunner"
+}
+```
+
+Use the exact WDA wrapper ID, including its team suffix if present.
+`handkited` or `handkited --owned-wda` starts the specified XCTest and
+a fresh WDA session. Only `handkited --borrowed-wda` attaches to an
+externally managed WDA session. It requires `"backend":"wda"` and can
+omit the WDA runner ID. Borrowed mode cannot be staged for launchd.
+
+To return to native, stop WDA and check that its owner has released
+the phone. Restore the native config and matching Runner, then restart
+the service and verify `backend=native`. Restart MCP clients after
+changing the backend. An older launchd descriptor containing
+`--owned-wda` must be replaced through the service installation workflow
+before it can launch a native session.
 
 ## Troubleshooting
 
@@ -83,8 +121,10 @@ entire response, which can include sensitive accessibility text or images.
 | --- | --- |
 | Layout check fails | Verify the effective account, ownership, private modes, ACLs, file links and configuration. Validation creates no missing directories. |
 | Device mismatch | Confirm the selected USB ID and one matching USB route. Network pairing does not satisfy this host's USB selection. |
-| `ProfileUnavailable` or `ProfileExpired` | Verify device coverage and expiry with the [runner verifier](../tools/wda/README.md). Rebuilding against the same profile cannot extend it. |
+| `ProfileUnavailable` or `ProfileExpired` | Verify the selected runner’s signing profile, device coverage and expiry. Rebuilding against the same profile cannot extend it. |
 | Automation authorization wait | Check Developer Mode and **Settings → Developer → Enable UI Automation** on the phone. A timeout alone cannot identify the cause. |
+| `NativeAppNotForeground` | Bring the configured app to the front and ask for a fresh observation. |
+| `EndpointUnproven` or `BootstrapFailed` | Check the installed test plug-in, the build's status support and the authorized app ID. |
 | WDA reports ready but startup fails | Check the test-plan callback and live task. HTTP readiness alone cannot identify the process that answered. |
 | Session or lock evidence changes | Stop the operation, inspect the phone and obtain a fresh observation. Never resend uncertain input. |
 
@@ -95,7 +135,7 @@ test once without an input request. Do not run it against an active service.
 
 Shutdown in owned mode checks session and process identity. It attempts
 bounded cleanup of the owned task and checks for process absence and
-a closed WDA connection. If cleanup is uncertain, inspect the current
+a closed connection on the port used for that launch. If cleanup is uncertain, inspect the current
 owner before restarting. Never stop an unrelated runner or remove a
 socket or lock by guessing from its age.
 
@@ -104,13 +144,15 @@ socket or lock by guessing from its age.
 The normal release contains the daemon, CLI and MCP bridge. The following
 diagnostic binaries are separate development tools.
 
-- `handkite-doctor --config PRIVATE_FILE` checks the selected USB device,
-  WDA, its existing session and the native lock state. It reports
-  readiness without creating a session.
+- `handkite-doctor --config PRIVATE_FILE` and `handkited --check --config PRIVATE_FILE`
+  check an existing native service against the protected config without
+  returning app identifiers. With `backend` set to `wda` they inspect the
+  WDA endpoint, session and native lock state instead.
 - `handkite-device-agreement --service` uses the protected binding and
   installer lock for one device check. Run it only when the service and
   other operators have released the device. A pass covers that check alone.
-- `handkite-probe idle-settings --config PRIVATE_FILE` reads the active
+- WDA-only probes require `"backend":"wda"` in their config. For example,
+  `handkite-probe idle-settings --config PRIVATE_FILE` reads the active
   session's settings. Avoid the separate touch and restore commands when
   diagnosing a connection. They can change the phone or its WDA session.
 
@@ -119,7 +161,7 @@ USB discovery uses the Mac's `/var/run/usbmuxd` socket. An alternate
 
 ## Remote clients
 
-Keep WDA and the Unix socket local to the Mac. A remote MCP client can
+Keep the runner connection and the Unix socket local to the Mac. A remote MCP client can
 use a restricted SSH command that fixes the local executable, device and
 capabilities. Disable PTY and forwarding for that identity and ignore
 caller-supplied commands. A shell that can choose the flags or open the

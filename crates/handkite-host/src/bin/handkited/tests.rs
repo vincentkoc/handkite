@@ -15,7 +15,7 @@ fn config(contents: &[u8]) -> NamedTempFile {
 }
 
 fn valid_config() -> NamedTempFile {
-    config(br#"{"device_key":"phone","usb_id":"fixture-usb"}"#)
+    config(br#"{"device_key":"phone","usb_id":"fixture-usb","backend":"wda"}"#)
 }
 
 fn check_args(file: &Path) -> Vec<OsString> {
@@ -209,6 +209,7 @@ fn normal_daemon_mode_uses_only_fixed_service_paths() {
     let layout = ServiceLayout::current_account().unwrap();
     for args in [
         vec![],
+        vec!["--service".into()],
         vec![
             "--config".into(),
             layout.config_file().into(),
@@ -222,7 +223,7 @@ fn normal_daemon_mode_uses_only_fixed_service_paths() {
             |_| panic!("normal daemon startup does not run a separate preflight"),
             |resolved, mode| {
                 assert_eq!(resolved, layout);
-                assert_eq!(mode, DaemonMode::Borrowed);
+                assert_eq!(mode, DaemonMode::Configured);
                 Ok(())
             },
             &mut output,
@@ -231,6 +232,52 @@ fn normal_daemon_mode_uses_only_fixed_service_paths() {
         assert_eq!(code, 0);
         assert!(output.is_empty());
     }
+}
+
+#[test]
+fn owned_runner_selection_never_infers_wda_from_installed_ids_or_old_flags() {
+    let native = config(
+        br#"{
+        "device_key":"phone", "usb_id":"fixture-usb",
+        "runner_bundle_id":"org.example.Kite.Tests.xctrunner",
+        "target_bundle_id":"org.example.Sample"
+    }"#,
+    );
+    let legacy = config(
+        br#"{
+        "device_key":"phone", "usb_id":"fixture-usb",
+        "wda_runner_bundle_id":"org.example.Legacy.xctrunner"
+    }"#,
+    );
+    let wda = config(
+        br#"{
+        "device_key":"phone", "usb_id":"fixture-usb", "backend":"wda",
+        "wda_runner_bundle_id":"org.example.Legacy.xctrunner"
+    }"#,
+    );
+    let borrowed = valid_config();
+    assert!(rejected_before_device_access(&check_args(legacy.path())).contains("target_bundle_id"));
+    let load = |file: &NamedTempFile| host_config::load_config(file.path()).unwrap();
+    assert_eq!(
+        select(&load(&native), DaemonMode::Configured),
+        Ok(Backend::Native)
+    );
+    for mode in [
+        DaemonMode::Configured,
+        DaemonMode::Owned,
+        DaemonMode::Borrowed,
+    ] {
+        assert!(select(&load(&legacy), mode).is_err());
+        assert_eq!(select(&load(&wda), mode), Ok(Backend::Wda));
+    }
+    for mode in [DaemonMode::Owned, DaemonMode::Borrowed] {
+        assert!(select(&load(&native), mode).is_err());
+    }
+    assert!(select(&load(&borrowed), DaemonMode::Configured).is_err());
+    assert_eq!(
+        select(&load(&borrowed), DaemonMode::Borrowed),
+        Ok(Backend::Wda)
+    );
 }
 
 #[test]
@@ -290,7 +337,7 @@ fn protected_config_failure_stops_before_socket_or_device_startup() {
         &layout,
         |resolved| {
             assert_eq!(resolved, &layout);
-            Err("unsafe or changed service configuration")
+            Err::<HostConfig, _>("unsafe or changed service configuration")
         },
         |_| panic!("config failure must not bind a socket or initialize a device"),
     )

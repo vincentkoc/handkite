@@ -7,14 +7,24 @@ fn main() {
         eprintln!("usage: handkite-doctor --config FILE");
         std::process::exit(2);
     }
-    let binding = match host_config::load(Path::new(&args[2])) {
+    let config = match host_config::load_config(Path::new(&args[2])) {
         Ok(binding) => binding,
         Err(error) => {
             eprintln!("handkite-doctor: {error}");
             std::process::exit(2);
         }
     };
-    let health = device_health::inspect(binding.usb_id);
+    if config.backend() == host_config::Backend::Native {
+        match device_health::native_status(&config) {
+            Ok(output) => println!("{output}"),
+            Err(reason) => {
+                eprintln!("handkite-doctor: {reason}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    let health = device_health::inspect(config.binding().usb_id.clone());
     match serde_json::to_string(&health) {
         Ok(output) => println!("{output}"),
         Err(_) => {

@@ -12,50 +12,48 @@ fn main() {
     }
 }
 
-fn run() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().collect();
-    if args.len() < 4 || args[1] != "--socket" {
-        return Err("usage: handkitectl --socket PATH observe DEVICE_KEY | request".into());
+const USAGE: &str = "usage: handkitectl --service status|observe | handkitectl (--socket | --wda-socket) PATH (status|observe DEVICE_KEY | request)";
+
+fn socket_backend(flag: &str) -> handkite_host::host_config::Backend {
+    use handkite_host::host_config::Backend;
+    if flag == "--wda-socket" {
+        Backend::Wda
+    } else {
+        Backend::Native
     }
-    let socket = Path::new(&args[2]);
-    match (args[3].as_str(), args.len()) {
-        ("observe", 5) => {
-            let key = DeviceKey::new(&args[4]).map_err(|_| "invalid device key")?;
-            let request = serde_json::to_vec(&json!({"method":"observe","device":key}))
-                .map_err(|_| "cannot encode request")?;
-            let response = local_client::exchange(socket, &request)
-                .map_err(|_| "local socket request failed")?;
-            let value: serde_json::Value =
-                serde_json::from_slice(&response).map_err(|_| "invalid local response")?;
-            if value["type"] != "observed" {
-                return Err(format!(
-                    "device error: {}",
-                    value["code"].as_str().unwrap_or("unknown")
-                ));
+}
+
+fn run() -> Result<(), String> {
+    use handkite_host::{host_config::Backend, install_config, service_layout::ServiceLayout};
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [flag, method]
+            if flag == "--service" && matches!(method.as_str(), "status" | "observe") =>
+        {
+            let layout =
+                ServiceLayout::current_account().map_err(|_| "service layout unavailable")?;
+            let config = install_config::load_protected_config(&layout)?;
+            if config.backend() == Backend::Native {
+                config.native_target()?;
             }
-            let observation = &value["observation"];
-            println!(
-                "revision={} lock={} wda_ready={} foreground_app={} tree_nonempty={} screenshot_base64_bytes={}",
-                observation["revision"].as_u64().ok_or("missing revision")?,
-                observation["state"]["lock"]
-                    .as_str()
-                    .ok_or("missing lock state")?,
-                observation["state"]["wda_ready"]
-                    .as_bool()
-                    .ok_or("missing WDA state")?,
-                observation["state"]["foreground_app"]
-                    .as_str()
-                    .unwrap_or("none"),
-                observation["accessibility_tree"]
-                    .as_str()
-                    .is_some_and(|tree| !tree.is_empty()),
-                observation["screenshot_base64"]
-                    .as_str()
-                    .ok_or("missing screenshot")?
-                    .len(),
-            );
+            summary(
+                &layout.socket(),
+                config.backend(),
+                &config.binding().key,
+                method,
+            )?;
         }
-        ("request", 4) => {
+        [flag, path, method, key]
+            if matches!(flag.as_str(), "--socket" | "--wda-socket")
+                && matches!(method.as_str(), "status" | "observe") =>
+        {
+            let key = DeviceKey::new(key).map_err(|_| "invalid device key")?;
+            summary(Path::new(path), socket_backend(flag), &key, method)?;
+        }
+        [flag, path, method]
+            if matches!(flag.as_str(), "--socket" | "--wda-socket") && method == "request" =>
+        {
+            let socket = Path::new(path);
             let mut input = Vec::new();
             io::stdin()
                 .take(64 * 1024 + 1)
@@ -67,15 +65,67 @@ fn run() -> Result<(), String> {
             while matches!(input.last(), Some(b'\n' | b'\r' | b' ' | b'\t')) {
                 input.pop();
             }
-            let _: Request = serde_json::from_slice(&input).map_err(|_| "invalid request")?;
-            let response = local_client::exchange(socket, &input)
+            let request: Request = serde_json::from_slice(&input).map_err(|_| "invalid request")?;
+            if matches!(request, Request::NativeRead { .. }) {
+                return Err("use a read method with --socket".into());
+            }
+            let response = local_client::exchange_for(socket_backend(flag), socket, &input)
                 .map_err(|_| "local socket request failed")?;
             println!(
                 "{}",
                 String::from_utf8(response).map_err(|_| "invalid local response")?
             );
         }
-        _ => return Err("usage: handkitectl --socket PATH observe DEVICE_KEY | request".into()),
+        _ => return Err(USAGE.into()),
     }
+    Ok(())
+}
+
+fn summary(
+    socket: &Path,
+    backend: handkite_host::host_config::Backend,
+    key: &DeviceKey,
+    method: &str,
+) -> Result<(), String> {
+    use handkite_host::host_config::Backend;
+    use handkite_host::wire::Reply;
+    let request = serde_json::to_vec(&json!({"method":method,"device":key}))
+        .map_err(|_| "cannot encode request")?;
+    let response = local_client::exchange_for(backend, socket, &request)
+        .map_err(|_| "local socket request failed")?;
+    let reply = serde_json::from_slice::<Reply>(&response).map_err(|_| "invalid local response")?;
+    let (source, device, revision, state, details) = match reply {
+        Reply::Status { status: s } if method == "status" => {
+            (s.backend, s.device, s.revision, s.state, String::new())
+        }
+        Reply::Observed { observation: o } if method == "observe" => (
+            o.backend,
+            o.device,
+            o.revision,
+            o.state,
+            format!(
+                " tree_nonempty={} screenshot_base64_bytes={}",
+                !o.accessibility_tree.is_empty(),
+                o.screenshot_base64.len()
+            ),
+        ),
+        Reply::Error { code, .. } => return Err(format!("device error: {code}")),
+        _ => return Err("unexpected local response".into()),
+    };
+    if device != *key || source.unwrap_or(Backend::Wda) != backend {
+        return Err("backend or device mismatch".into());
+    }
+    let lock = serde_json::to_value(state.lock).map_err(|_| "invalid lock state")?;
+    let label = match backend {
+        Backend::Native => "backend=native read_only=true".to_owned(),
+        Backend::Wda => format!("backend=wda wda_ready={}", state.wda_ready),
+    };
+    println!(
+        "{label} revision={} lock={} foreground_app={}{}",
+        revision.0,
+        lock.as_str().unwrap_or("uncertain"),
+        state.foreground_app.as_deref().unwrap_or("none"),
+        details
+    );
     Ok(())
 }

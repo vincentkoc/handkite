@@ -28,7 +28,7 @@ pub fn render(layout: &ServiceLayout) -> Result<String, &'static str> {
   <key>ProgramArguments</key>
   <array>
     <string>{program}</string>
-    <string>--owned-wda</string>
+    <string>--service</string>
   </array>
   <key>ProcessType</key>
   <string>Interactive</string>
@@ -123,7 +123,7 @@ mod tests {
                 "Program": "/fixture/account/Library/Application Support/Handkite/releases/current/handkited",
                 "ProgramArguments": [
                     "/fixture/account/Library/Application Support/Handkite/releases/current/handkited",
-                    "--owned-wda"
+                    "--service"
                 ],
                 "ProcessType": "Interactive",
                 "RunAtLoad": true,
@@ -159,7 +159,7 @@ mod tests {
             );
             assert_eq!(
                 parsed["ProgramArguments"],
-                serde_json::json!([layout.current_release_executable(), "--owned-wda"])
+                serde_json::json!([layout.current_release_executable(), "--service"])
             );
             assert_eq!(
                 parsed["StandardErrorPath"],

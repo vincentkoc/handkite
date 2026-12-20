@@ -7,6 +7,45 @@ use handkite_core::protocol::{HardwareId, LockState};
 use serde::Serialize;
 use std::time::Duration;
 
+/// Check the already-running service without launching a test or reading the screen.
+pub fn native_status(
+    config: &crate::host_config::HostConfig,
+) -> Result<serde_json::Value, &'static str> {
+    use crate::{
+        host_config::Backend, install_config, local_client, service_layout::ServiceLayout,
+        wire::Reply,
+    };
+    let target = config.native_target()?;
+    let layout = ServiceLayout::current_account().map_err(|_| "service layout unavailable")?;
+    let active = install_config::load_protected_config(&layout)?;
+    if config.backend() != Backend::Native || !active.same_native_binding(config.binding(), target)
+    {
+        return Err("native service configuration mismatch");
+    }
+    let device = &config.binding().key;
+    let request = serde_json::to_vec(&serde_json::json!({"method":"status","device":device}))
+        .map_err(|_| "cannot encode status")?;
+    let reply = local_client::exchange_for(Backend::Native, &layout.socket(), &request)
+        .map_err(|_| "Handkite Runner service unavailable")?;
+    match serde_json::from_slice::<Reply>(&reply) {
+        Ok(Reply::Status { status })
+            if status.backend == Some(Backend::Native)
+                && status.device == *device
+                && status
+                    .state
+                    .foreground_app
+                    .as_ref()
+                    .is_none_or(|app| *app == target.app) =>
+        {
+            Ok(
+                serde_json::json!({"backend":"native","runner_ready":true,"app_foreground":status.state.foreground_app.is_some(),
+                "lock":status.state.lock,"read_only":true}),
+            )
+        }
+        _ => Err("Handkite Runner status unavailable"),
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct DeviceHealth {
     pub usb_connected: bool,

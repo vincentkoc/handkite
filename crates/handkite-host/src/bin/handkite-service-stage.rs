@@ -112,7 +112,7 @@ fn execute(pins: release_input::Envelope<'_>, expected: &DeviceBinding) -> Outco
     let Ok(mut config) = RetainedConfig::acquire(&owner, expected) else {
         return Outcome::ConfigRejected;
     };
-    if config.wda_runner_bundle_id().is_none() {
+    if !config.service_runner_configured() {
         return Outcome::ConfigRejected;
     }
     let Ok(mut release) = reopen_published(&owner, pins.manifest, &pins.digest, pins.certificate)

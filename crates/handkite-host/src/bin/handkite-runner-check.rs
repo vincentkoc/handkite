@@ -39,7 +39,33 @@ fn run() -> Result<(), &'static str> {
     let owner = Arc::new(ServiceLock::acquire(layout).map_err(|_| "service_ownership")?);
     let config =
         install_config::load_protected_config(owner.layout()).map_err(|_| "protected_config")?;
-    let runner_id = config.wda_runner_bundle_id().ok_or("runner_unconfigured")?;
+    if config.backend() == handkite_host::host_config::Backend::Native {
+        config
+            .native_target()
+            .map_err(|_| "native_runner_unconfigured")?;
+        let service =
+            handkite_host::native::Service::start(&config, Arc::clone(&owner), signals::requested)
+                .map_err(runner_reason)?;
+        println!("runner_check_stage=startup_ready backend=native");
+        println!(
+            "{}",
+            profile_line(service.profile_expiry(), SystemTime::now())
+        );
+        let alive = !service.is_finished();
+        service.shutdown().map_err(runner_reason)?;
+        owner.validate_current().map_err(|_| "service_ownership")?;
+        if signals::requested() {
+            return Err("shutdown_requested");
+        }
+        if !alive {
+            return Err("runner_liveness_unproven");
+        }
+        println!("runner_check_stage=runner_joined");
+        return Ok(());
+    }
+    let runner_id = config
+        .selected_wda_runner_bundle_id()
+        .ok_or("runner_unconfigured")?;
     let usb = PinnedUsb::new(config.binding().usb_id.clone());
     owner.validate_current().map_err(|_| "service_ownership")?;
     let runtime = tokio::runtime::Builder::new_multi_thread()

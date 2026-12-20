@@ -5,7 +5,7 @@ use handkite_core::protocol::{DeviceBinding, DeviceKey, HardwareId};
 
 mod registration;
 
-const RUNNER_CONFIG: &[u8] = br#"{"device_key":"phone","usb_id":"test-device","wda_runner_bundle_id":"com.example.WDA-Runner.xctrunner"}"#;
+const RUNNER_CONFIG: &[u8] = br#"{"device_key":"phone","usb_id":"test-device","runner_bundle_id":"org.example.Kite.Tests.xctrunner","target_bundle_id":"org.example.Sample"}"#;
 const STAGE_TEMP: &str = ".descriptor-33333333333333333333333333333333";
 
 fn fixture() -> Fixture {

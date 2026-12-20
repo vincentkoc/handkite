@@ -1,5 +1,7 @@
 use handkite_core::controller::{Controller, DeviceAdapter};
 use handkite_core::protocol::{DeviceBinding, DeviceKey, HardwareId};
+use handkite_host::host_config::{Backend, HostConfig};
+use handkite_host::native;
 use handkite_host::service_layout::ServiceLayout;
 use handkite_host::service_lock::ServiceLock;
 use handkite_host::wda_adapter::WdaAdapter;
@@ -13,10 +15,11 @@ use std::sync::Arc;
 #[path = "handkited/signals.rs"]
 mod signals;
 
-const USAGE: &str = "usage: handkited | handkited --owned-wda | handkited --check-service-layout | handkited --check --config FILE | handkited --config SERVICE_CONFIG --socket-dir SERVICE_RUNTIME";
+const USAGE: &str = "usage: handkited [--service | --owned-wda | --borrowed-wda] | handkited --check-service-layout | handkited --check --config FILE | handkited --config SERVICE_CONFIG --socket-dir SERVICE_RUNTIME";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DaemonMode {
+    Configured,
     Borrowed,
     Owned,
 }
@@ -62,17 +65,24 @@ fn run_with_layout_check(
             return Ok(0);
         }
         [check, flag, file] if check == "--check" && flag == "--config" => {
-            let binding = host_config::load(Path::new(file)).map_err(str::to_owned)?;
-            let health = inspect(binding.usb_id);
+            let config = host_config::load_config(Path::new(file)).map_err(str::to_owned)?;
+            if config.backend() == Backend::Native {
+                let status = device_health::native_status(&config)?;
+                writeln!(output, "{status}").map_err(|_| "cannot write health result")?;
+                return Ok(0);
+            }
+            let health = inspect(config.binding().usb_id.clone());
             serde_json::to_writer(&mut output, &health)
                 .map_err(|_| "cannot write health result")?;
             writeln!(output).map_err(|_| "cannot write health result")?;
             return Ok(u8::from(!health.observation_ready()));
         }
-        [] => (DaemonMode::Borrowed, None),
+        [] => (DaemonMode::Configured, None),
+        [flag] if flag == "--service" => (DaemonMode::Configured, None),
+        [flag] if flag == "--borrowed-wda" => (DaemonMode::Borrowed, None),
         [flag] if flag == "--owned-wda" => (DaemonMode::Owned, None),
         [flag, file, socket, directory] if flag == "--config" && socket == "--socket-dir" => (
-            DaemonMode::Borrowed,
+            DaemonMode::Configured,
             Some((Path::new(file), Path::new(directory))),
         ),
         _ => return Err(USAGE.into()),
@@ -93,10 +103,7 @@ fn check_service_layout(layout: &ServiceLayout) -> Result<(), String> {
         .map_err(|_| "unsafe service layout")?;
     let config = install_config::load_protected_config(layout)
         .map_err(|_| "protected service configuration unavailable")?;
-    if config.wda_runner_bundle_id().is_none() {
-        return Err("owned service runner is unconfigured".into());
-    }
-    Ok(())
+    config.check_service_runner().map_err(str::to_owned)
 }
 
 fn serve(layout: ServiceLayout, mode: DaemonMode) -> Result<(), String> {
@@ -106,32 +113,11 @@ fn serve(layout: ServiceLayout, mode: DaemonMode) -> Result<(), String> {
     if signals::requested() {
         return Ok(());
     }
-    match mode {
-        DaemonMode::Borrowed => {
-            load_before_serving(owner.layout(), install_config::load_protected, |binding| {
-                bind_before_start(
-                    || {
-                        local_socket::bind_service(&owner)
-                            .map_err(|_| "cannot bind protected socket".into())
-                    },
-                    |listener| {
-                        if signals::requested() {
-                            return Ok(());
-                        }
-                        let adapter = WdaAdapter::new(binding.usb_id.clone())
-                            .map_err(|_| "cannot initialize pinned WDA adapter")?;
-                        serve_adapter(binding, adapter, listener)
-                    },
-                )
-            })
-        }
-        DaemonMode::Owned => {
-            let config =
-                install_config::load_protected_config(owner.layout()).map_err(str::to_owned)?;
-            let runner_id = config
-                .wda_runner_bundle_id()
-                .ok_or("owned WDA requires a protected runner ID")?;
-            let binding = config.binding().clone();
+    load_before_serving(
+        owner.layout(),
+        install_config::load_protected_config,
+        |config| {
+            let selected = select(&config, mode)?;
             bind_before_start(
                 || {
                     local_socket::bind_service(&owner)
@@ -141,20 +127,69 @@ fn serve(layout: ServiceLayout, mode: DaemonMode) -> Result<(), String> {
                     if signals::requested() {
                         return Ok(());
                     }
-                    let adapter = WdaAdapter::new_owned(
-                        binding.usb_id.clone(),
-                        runner_id,
-                        signals::requested,
-                        {
-                            let owner = Arc::clone(&owner);
-                            move || owner.validate_current().is_ok()
-                        },
-                    )
-                    .map_err(|error| format!("cannot start owned WDA: {}", error.message()))?;
-                    serve_adapter(binding, adapter, listener)
+                    let binding = config.binding().clone();
+                    match selected {
+                        Backend::Native => serve_native(&config, Arc::clone(&owner), listener),
+                        Backend::Wda => {
+                            let adapter = if mode == DaemonMode::Borrowed {
+                                WdaAdapter::new(binding.usb_id.clone())
+                                    .map_err(|_| "cannot initialize pinned WDA adapter")?
+                            } else {
+                                let id = config
+                                    .selected_wda_runner_bundle_id()
+                                    .ok_or("owned WDA requires a protected runner ID")?;
+                                let lock = Arc::clone(&owner);
+                                WdaAdapter::new_owned(
+                                    binding.usb_id.clone(),
+                                    id,
+                                    signals::requested,
+                                    move || lock.validate_current().is_ok(),
+                                )
+                                .map_err(|error| {
+                                    format!("cannot start owned WDA: {}", error.message())
+                                })?
+                            };
+                            serve_adapter(binding, adapter, listener)
+                        }
+                    }
                 },
             )
-        }
+        },
+    )
+}
+
+fn select(config: &HostConfig, mode: DaemonMode) -> Result<Backend, &'static str> {
+    if mode != DaemonMode::Configured && config.backend() != Backend::Wda {
+        return Err("WDA flags require backend explicitly set to wda in the protected config");
+    }
+    if mode != DaemonMode::Borrowed {
+        config.check_service_runner()?;
+    }
+    Ok(config.backend())
+}
+
+fn serve_native(
+    config: &HostConfig,
+    owner: Arc<ServiceLock>,
+    listener: local_socket::ServiceListener<'_>,
+) -> Result<(), String> {
+    let service = match native::Service::start(config, owner, signals::requested) {
+        Ok(service) => service,
+        Err(_) if signals::requested() => return Ok(()),
+        Err(error) => return Err(format!("cannot start Handkite Runner: {error}")),
+    };
+    eprintln!("handkited ready backend=native");
+    let result = listener.serve_until(&service, || signals::requested() || service.is_finished());
+    let lost = service.is_finished();
+    service
+        .shutdown()
+        .map_err(|error| format!("Handkite Runner cleanup failed: {error}"))?;
+    if signals::requested() {
+        Ok(())
+    } else if lost {
+        Err("native_session_ended".into())
+    } else {
+        result.map_err(|_| "local socket failed".into())
     }
 }
 
@@ -220,10 +255,10 @@ fn serve_controller<A: DeviceAdapter>(
     }
 }
 
-fn load_before_serving(
+fn load_before_serving<T>(
     layout: &ServiceLayout,
-    load: impl FnOnce(&ServiceLayout) -> Result<DeviceBinding, &'static str>,
-    serve: impl FnOnce(DeviceBinding) -> Result<(), String>,
+    load: impl FnOnce(&ServiceLayout) -> Result<T, &'static str>,
+    serve: impl FnOnce(T) -> Result<(), String>,
 ) -> Result<(), String> {
     let binding = load(layout).map_err(str::to_owned)?;
     serve(binding)

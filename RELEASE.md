@@ -53,11 +53,23 @@ only the intended operation, then check its result before proceeding.
 
 ## Sign your own runner
 
-Install one WDA build of **Handkite Runner**. Build it with Xcode and sign
-it with your development team. The host does not require a fixture app.
-See [the runner build guide](tools/wda/README.md) and
-[the pinned upstream source](tools/wda/SOURCE.md). Configure the installed
-runner's bundle ID as `wda_runner_bundle_id` in the protected host config.
+Use one **Handkite Runner** app. The native iOS source is private and
+the Mac release contains no signed phone app. Build the standalone
+`HandkiteRunner` scheme from that project on a development Mac. Install
+the signed `HandkiteRunner-Runner.app` for your team and device. Verify
+the embedded `HandkiteRunner.xctest`, the wrapper ID ending in
+`.Tests.xctrunner` and HKR1 status support. Runner Fixture is unnecessary.
+
+[Configure the service](docs/service.md) with `runner_bundle_id` and
+`target_bundle_id`. The target must already be installed. The Mac starts
+the test and authenticates a fresh session. The native iPhone path reads
+one app and has no input capability.
+
+### Optional WDA compatibility
+
+[Build the WDA runner](tools/wda/README.md) only for an explicit legacy
+session. Check the [source pin](tools/wda/SOURCE.md), set `backend` to
+`wda` and supply its own exact `wda_runner_bundle_id`.
 
 Run `tools/wda/verify.py` before installation. It checks the pinned identity,
 device coverage, entitlements and the expiration of both the provisioning
@@ -67,6 +79,8 @@ selected window; the result reports hours remaining without account identifiers.
 Rebuilding with the same profile does not renew it. A replacement needs its own
 verification before installation. A running service alone does not prove that
 the next runner start will still have valid signing assets.
+
+### Both backends
 
 Before XCTest starts, the host reads the installed profiles that cover the
 runner. Missing, unreadable or incomplete inventory fails with
@@ -204,7 +218,8 @@ these fields (synthetic example, 4096 bytes maximum).
 Use 1-64 ASCII letters, digits, underscores or hyphens for the key and
 1-128 bytes without whitespace or controls for the USB ID. The private
 `config/host.json` (mode 0600, at most 4096 bytes) must match both fields
-and include the installed `wda_runner_bundle_id` for staging and registration. Omit `schema_version`
+and include the [selected runner settings](docs/service.md) for staging
+and registration. Omit `schema_version`
 from that config. The diagnostic's `--service` form uses config alone for
 the expected identity. Check the independent pin against config and USB.
 
@@ -269,8 +284,11 @@ rechecks the retained candidate, absent jobs and live device agreement.
 Use the confirmed **selected** release envelope as `destination`. Stage
 once in the empty fixed `launchd/` directory. Require `service_stage=staged`
 and review `com.handkite.host.plist` for `releases/current/handkited` with
-`--owned-wda`. Staging does not query the phone. If already staged, leave
-the protected descriptor in place for registration to verify.
+`--service`. Staging does not query the phone. The descriptor reads
+the protected backend selection on startup. An old descriptor pinned
+to `--owned-wda` cannot launch native. The staging command refuses to
+overwrite it. Stop the old service and use a fresh, empty staging
+location in the fixed layout before registering the new descriptor.
 
 ```sh
 # "$bin/handkite-service-stage" --binding-fd 3 3< "$binding" < "$destination"

@@ -47,6 +47,10 @@ impl<'lock> RetainedConfig<'lock> {
         self.parsed.wda_runner_bundle_id()
     }
 
+    pub fn service_runner_configured(&self) -> bool {
+        self.parsed.check_service_runner().is_ok()
+    }
+
     /// Recheck the original bytes, descriptors, metadata, and installer lock.
     /// Replacements and changes fail without resetting the original baseline.
     pub fn revalidate(&mut self) -> Result<(), &'static str> {
