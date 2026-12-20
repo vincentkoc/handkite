@@ -1,2 +1,28 @@
-/target/
+# Local Rust, Python and Xcode output
+target/
+__pycache__/
+.venv/
+.ruff_cache/
+DerivedData/
+*.xcresult/
+*.xctestrun
+*.app/
+*.ipa
 .DS_Store
+
+# Device records and local signing material
+.env
+.env.*
+pairing-records/
+*.mobileprovision
+*.provisionprofile
+*.mobileconfig
+*.p8
+*.p12
+*.pfx
+*.pem
+*.key
+*.keychain
+*.keychain-db
+*.ips
+*.log
