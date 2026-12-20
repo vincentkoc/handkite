@@ -36,7 +36,30 @@ fn outline() -> Value {
 fn checked(body: Value, png: &[u8]) -> Result<(DeviceState, String), Fault> {
     serde_json::from_value::<model::Outline>(body)
         .map_err(|_| Fault::Protocol)?
-        .validate(APP, Platform::Phone, Some(png))
+        .validate(APP, Platform::Phone, Some((ImageFormat::Png, png)))
+}
+
+#[test]
+fn paired_jpeg_and_png_cannot_substitute_for_each_other() {
+    let mut packet = json!({"v":1,"id":2,"pngBytes":0,"jpegBytes":40,"observation":outline()});
+    let jpeg = Read::Outline(ImageFormat::Jpeg);
+    let png = Read::Outline(ImageFormat::Png);
+    let reply: Reply = serde_json::from_value(packet.clone()).unwrap();
+    assert!(reply.check(jpeg, 2, 40).is_ok());
+    assert!(reply.check(png, 2, 40).is_err());
+    assert!(reply.check(jpeg, 2, 39).is_err());
+    packet.as_object_mut().unwrap().remove("jpegBytes");
+    packet["pngBytes"] = json!(40);
+    let reply: Reply = serde_json::from_value(packet).unwrap();
+    assert!(reply.check(jpeg, 2, 40).is_err());
+    assert!(reply.check(png, 2, 40).is_ok());
+    assert!(
+        reply
+            .observation
+            .unwrap()
+            .validate(APP, Platform::Phone, Some((ImageFormat::Jpeg, &sample())))
+            .is_err()
+    );
 }
 
 #[test]
@@ -196,6 +219,7 @@ async fn capability_and_device_refusals_write_nothing_to_the_test() {
         .reply(Request::NativeRead {
             device: DeviceKey::new("other").unwrap(),
             kind: NativeRead::Status,
+            format: None,
         })
         .await;
     assert!(matches!(reply,wire::Reply::Error{code,..} if code=="DeviceMismatch"));
