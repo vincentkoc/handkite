@@ -6,13 +6,21 @@ use std::io::{self, Read};
 use std::path::Path;
 
 fn main() {
-    if let Err(error) = run() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if matches!(args.first().map(String::as_str), Some("client" | "live")) {
+        if handkite_host::mcp::client::run(&args).is_err() {
+            eprintln!("handkitectl: session stopped. Inspect the device before further input.");
+            std::process::exit(2);
+        }
+        return;
+    }
+    if let Err(error) = run(&args) {
         eprintln!("handkitectl: {error}");
         std::process::exit(1);
     }
 }
 
-const USAGE: &str = "usage: handkitectl --service status|observe | handkitectl (--socket | --wda-socket) PATH (status|observe DEVICE_KEY | request)";
+const USAGE: &str = "usage: handkitectl --service status|observe | handkitectl (--socket | --wda-socket) PATH (status|observe DEVICE_KEY | request) | handkitectl client|live --help";
 
 fn socket_backend(flag: &str) -> handkite_host::host_config::Backend {
     use handkite_host::host_config::Backend;
@@ -23,10 +31,9 @@ fn socket_backend(flag: &str) -> handkite_host::host_config::Backend {
     }
 }
 
-fn run() -> Result<(), String> {
+fn run(args: &[String]) -> Result<(), String> {
     use handkite_host::{host_config::Backend, install_config, service_layout::ServiceLayout};
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    match args.as_slice() {
+    match args {
         [flag, method]
             if flag == "--service" && matches!(method.as_str(), "status" | "observe") =>
         {

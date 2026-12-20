@@ -1,19 +1,16 @@
 #!/usr/bin/env python3
-"""Host a trusted local agent for a bounded Handkite session (Python 3.11+)."""
+"""Live reference for parity tests. The CLI runs in Rust."""
 
-import argparse
 import asyncio
 import json
 import secrets
-import sys
 import time
 from contextlib import AsyncExitStack, asynccontextmanager
-from pathlib import Path
 
-from handkitectl import DriverError, Session
+from handkitectl import DriverError, exec_cli
 from live_frames import Preview
 from live_path import decide, plan
-from live_session import LiveSession, proposal
+from live_session import proposal
 
 
 @asynccontextmanager
@@ -160,69 +157,5 @@ def read_tasks(stream, many):
     return goals
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--bin-dir", type=Path, default=Path.home() / "Library/Application Support/Handkite/releases/current"
-    )
-    parser.add_argument("--allow-taps", action="store_true")
-    parser.add_argument(
-        "--status-only", action="store_true", help="check Runner foreground state without capture"
-    )
-    parser.add_argument("--share-screen", action="store_true")
-    parser.add_argument("--prefetch", action="store_true", help="refresh targets once on a video change")
-    tasks = parser.add_mutually_exclusive_group()
-    tasks.add_argument("--task-stdin", action="store_true", help="read one task line for the agent")
-    tasks.add_argument(
-        "--tasks-stdin", action="store_true", help="reuse the session for up to 100 task lines"
-    )
-    parser.add_argument("--local-first", action="store_true", help="resolve exact labels before delegation")
-    parser.add_argument("--limit", type=int, default=12)
-    parser.add_argument("--seconds", type=int, default=120)
-    parser.add_argument("--agent", nargs=argparse.REMAINDER, help="trusted program and arguments")
-    args = parser.parse_args()
-    if args.prefetch and not args.share_screen:
-        parser.error("--prefetch requires --share-screen")
-    if args.local_first and not (args.task_stdin or args.tasks_stdin):
-        parser.error("--local-first requires --task-stdin or --tasks-stdin")
-    if not (args.agent or args.local_first) or not 1 <= args.seconds <= 900 or not 1 <= args.limit <= 100:
-        parser.error("supply an agent or --local-first, 1-900 seconds and 1-100 steps")
-    try:
-        goal = read_tasks(sys.stdin, args.tasks_stdin) if args.task_stdin or args.tasks_stdin else None
-    except ValueError:
-        parser.error("expected 1-100 nonempty task lines of at most 4095 characters each")
-    directory = args.bin_dir.resolve()
-    caps = "observation,navigation,interaction" if args.allow_taps else "observation"
-    mcp = [directory / "handkite-mcp", "--service", "--capabilities", caps]
-    feed = [directory / "handkite-feed", "--service", "--share-screen"] if args.share_screen else None
-    try:
-        # asyncio.run joins outstanding to_thread work before Session closes the MCP pipe.
-        with Session(mcp) as phone:
-            live = LiveSession(
-                phone, allow_taps=args.allow_taps, limit=args.limit, status_only=args.status_only
-            )
-            task = run(live, args.agent, feed, goal, local_first=args.local_first, prefetch=args.prefetch)
-            status = asyncio.run(asyncio.wait_for(task, args.seconds))
-            print(json.dumps({"status": status, "steps": args.limit - live.remaining}))
-    except (
-        DriverError,
-        ExceptionGroup,
-        KeyboardInterrupt,
-        OSError,
-        ValueError,
-        TypeError,
-        KeyError,
-        asyncio.IncompleteReadError,
-        RuntimeError,
-    ):
-        # Never print raw agent messages, screen data or an exception with embedded content.
-        print(
-            "handkite-live: stopped without completion proof. Inspect the phone before any further input.",
-            file=sys.stderr,
-        )
-        return 2
-    return 0
-
-
 if __name__ == "__main__":
-    sys.exit(main())
+    exec_cli("live")
