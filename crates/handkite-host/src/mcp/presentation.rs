@@ -278,7 +278,12 @@ impl Cache {
                     });
             }
         }
-        if options.image == ImageMode::Changed {
+        if options.image == ImageMode::Omit
+            && observation.backend == Some(crate::host_config::Backend::Native)
+        {
+            payload["capture_kind"] = json!("tree_only");
+            payload["image"] = json!({"included":false,"reason":"not_captured"});
+        } else if options.image == ImageMode::Changed {
             payload["image"] = if include_image {
                 json!({"included":true,"reason":"changed_or_unavailable"})
             } else {

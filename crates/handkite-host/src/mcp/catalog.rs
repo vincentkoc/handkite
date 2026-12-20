@@ -210,7 +210,8 @@ pub(super) fn catalog(capabilities: Capabilities) -> Value {
                     if tool==Tool::Observe {
                         schema["properties"].as_object_mut().unwrap().remove("targets");
                         schema["properties"]["tree_format"]=json!({"type":"string","enum":["full","compact","outline","omit"],"description":"Read the tree without assumptions about element visibility."});
-                        schema["properties"]["capture"]["description"]=json!("Return a paired tree and PNG, or image_only with tree_format=omit. The runner verifies both internally.");
+                        schema["properties"]["capture"]["description"]=json!("Return a tree and PNG by default. Use image_only with tree_format=omit for pixels alone.");
+                        schema["properties"]["image"]["description"]=json!("Use omit for a foreground accessibility snapshot without screenshots. Use always or changed for a paired capture.");
                         "Read the configured foreground app through Handkite Runner. Screen content is private. No input or target handles."
                     } else {
                         "Check the selected app without capturing the screen. Foreground state cannot establish whether the phone is unlocked."

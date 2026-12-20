@@ -163,13 +163,30 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 },
             });
         }
-        let (reply, png) = self.channel.exchange(Read::Outline).await?;
-        let (state, accessibility_tree) =
-            reply
-                .observation
-                .ok_or(Fault::Protocol)?
-                .validate(&self.app, self.platform, &png)?;
+        let tree_only = matches!(kind, NativeRead::ObserveTree);
+        let (reply, png) = self
+            .channel
+            .exchange(if tree_only { Read::Tree } else { Read::Outline })
+            .await?;
+        let (state, accessibility_tree) = reply.observation.ok_or(Fault::Protocol)?.validate(
+            &self.app,
+            self.platform,
+            (!tree_only).then_some(png.as_slice()),
+        )?;
         let window = window(started)?;
+        if tree_only {
+            self.revision = revision;
+            return Ok(wire::Reply::ObservedTree {
+                status: WireStatus {
+                    backend,
+                    device,
+                    revision,
+                    window,
+                    state,
+                },
+                accessibility_tree,
+            });
+        }
         let screenshot_format = ImageFormat::Png;
         let screenshot_base64 = base64::engine::general_purpose::STANDARD.encode(png);
         if matches!(kind, NativeRead::ObserveImage) {

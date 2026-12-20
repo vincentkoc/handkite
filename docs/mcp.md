@@ -29,9 +29,14 @@ capture. `handkite_observe` reads that app while it is in front. Use
 Native replies carry `backend=native`, `revision_scope=read_only` and
 an empty `allowed_actions` list. A revision can help compare reads.
 It gives no input authority. The native bridge rejects control profiles,
-element handles and the visible-only `elements` view. The Runner validates
-the full capture even if the client omits an image or tree. A missing
-visibility fact stays unknown.
+element handles and the visible-only `elements` view. A missing visibility
+fact stays unknown.
+
+Update Runner before using `"image":"omit"`. This asks for one foreground
+accessibility snapshot without screenshots. Look for `capture_kind: "tree_only"`
+and `image.reason: "not_captured"`. Older builds can reject the request and
+close the connection. The bridge never retries it with pixels. Use the default
+paired read when you need visual evidence.
 
 The [Python driver](../tools/handkitectl.py) defaults to observation.
 From a checkout, try a single request with the installed service.

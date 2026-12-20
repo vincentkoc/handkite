@@ -67,18 +67,15 @@ class Counter:
                     },
                 }
             return {
-                "type": "observed_outline",
-                "navigation_only": False,
-                "observation": {
+                "type": "observed_tree",
+                "status": {
                     "backend": "native",
                     "device": "phone",
                     "revision": self.revision,
                     "state": {"lock": "uncertain", "wda_ready": False, "foreground_app": "example.app"},
                     "window": {"started_unix_ms": 1, "finished_unix_ms": 2},
-                    "accessibility_tree": '<AppiumAUT><XCUIElementTypeButton label="Add"/></AppiumAUT>',
-                    "screenshot_format": "png",
-                    "screenshot_base64": "AQ==",
                 },
+                "accessibility_tree": '<AppiumAUT><XCUIElementTypeButton label="Add"/></AppiumAUT>',
             }
         update = {"target_id": TARGET, "token": 31, "effect": "changed", "region": [10, 20, 20, 20]}
         if method == "acquire":
@@ -159,9 +156,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                 finally:
                     await asyncio.to_thread(phone.close)
         self.assertEqual([r["method"] for r in counter.requests], ["native_read"] * 3)
-        self.assertEqual(
-            [r["kind"] for r in counter.requests], ["observe_outline", "observe_outline", "status"]
-        )
+        self.assertEqual([r["kind"] for r in counter.requests], ["observe_tree", "observe_tree", "status"])
 
     async def exercise(self, goals, media=MEDIA):
         counter = Counter()

@@ -16,6 +16,7 @@ pub enum NativeRead {
     Status,
     Observe,
     ObserveOutline,
+    ObserveTree,
     ObserveImage,
 }
 
@@ -115,6 +116,10 @@ pub enum Reply {
     },
     Status {
         status: WireStatus,
+    },
+    ObservedTree {
+        status: WireStatus,
+        accessibility_tree: String,
     },
     ElementActed {
         receipt: TransportReceipt,

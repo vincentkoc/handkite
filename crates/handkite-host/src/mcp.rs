@@ -455,6 +455,11 @@ where
     let mut native_targets = None;
     let mut navigation_only = false;
     let mut request = json!({"method": method, "device": device});
+    let tree_only =
+        session.native && tool == Tool::Observe && options.image == presentation::ImageMode::Omit;
+    if tree_only {
+        request = json!({"method":"native_read","kind":"observe_tree","device":device});
+    }
     if method == "observe_targets"
         && let Some(revision) = options.since_revision
         && session.presentation.has_element_baseline(revision)
@@ -474,7 +479,10 @@ where
                     code,
                 );
             }
-            Ok(read) if !response::native_read(read) => {
+            Ok(read)
+                if !response::native_read(read)
+                    || (tree_only != matches!(read, Reply::ObservedTree { .. })) =>
+            {
                 return response::with_service_code(
                     tool_error("Handkite Runner response required"),
                     "BackendMismatch",
@@ -484,6 +492,21 @@ where
         }
     }
     let observation = match reply {
+        Ok(Reply::ObservedTree {
+            status,
+            accessibility_tree,
+        }) if tree_only => crate::wire::WireObservation {
+            backend: status.backend,
+            device: status.device,
+            revision: status.revision,
+            window: status.window,
+            state: status.state,
+            accessibility_tree,
+            // ImageMode::Omit never emits this placeholder or marks the image known.
+            screenshot_format: handkite_core::protocol::ImageFormat::Png,
+            screenshot_base64: String::new(),
+            effect_updates: Vec::new(),
+        },
         Ok(Reply::ObservedTargets {
             observation,
             targets,
@@ -913,10 +936,64 @@ mod tests {
         assert_eq!(tools[0]["name"], "handkite_status");
         assert_eq!(tools[1]["name"], "handkite_observe");
         assert!(
+            tools[1]["inputSchema"]["properties"]["image"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("without screenshots")
+        );
+        assert!(
             tools[1]["inputSchema"]["properties"]
                 .get("targets")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn native_text_read_never_falls_back_to_a_paired_capture() {
+        let input = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"handkite_observe","arguments":{"image":"omit"}}});
+        let status = json!({"backend":"native","device":"phone","revision":7,
+            "state":{"lock":"uncertain","wda_ready":false,"foreground_app":"org.example.Test"},
+            "window":{"started_unix_ms":1,"finished_unix_ms":2}});
+        let mut paired = status.clone();
+        paired["accessibility_tree"] = json!("private");
+        paired["screenshot_format"] = json!("png");
+        paired["screenshot_base64"] = json!("AQID");
+        for reply in [
+            json!({"type":"observed_tree","status":status,"accessibility_tree":"text"}),
+            json!({"type":"observed","observation":paired}),
+            json!({"type":"error","code":"NativeRunnerUpdateRequired"}),
+        ] {
+            let mut output = Vec::new();
+            let mut calls = 0;
+            serve(
+                Cursor::new(format!("{input}\n")),
+                &mut output,
+                &DeviceKey::new("phone").unwrap(),
+                |request| {
+                    calls += 1;
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(request).unwrap()["kind"],
+                        "observe_tree"
+                    );
+                    Ok(serde_json::to_vec(&reply).unwrap())
+                },
+            )
+            .unwrap();
+            assert_eq!(calls, 1);
+            let result = &serde_json::from_slice::<Value>(&output).unwrap()["result"];
+            if reply["type"] == "observed_tree" {
+                assert_eq!(result["content"].as_array().unwrap().len(), 1);
+                let payload: Value =
+                    serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+                assert_eq!(payload["capture_kind"], "tree_only");
+                assert_eq!(payload["image"]["reason"], "not_captured");
+                assert_eq!(payload["accessibility_tree"], "text");
+            } else {
+                assert_eq!(result["isError"], true);
+                assert!(!result.to_string().contains("private"));
+            }
+        }
     }
 
     #[test]

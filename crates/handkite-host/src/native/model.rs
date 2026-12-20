@@ -43,13 +43,13 @@ impl Reply {
             (true, _) | (_, Read::Shutdown) => (false, false, false),
             (_, Read::Hello) => (true, false, false),
             (_, Read::Status) => (false, true, false),
-            (_, Read::Outline) => (false, false, true),
+            (_, Read::Outline | Read::Tree) => (false, false, true),
         };
         if self.v != 1
             || self.id != id
             || bytes != self.png_bytes
             || bytes > MAX_PNG
-            || (bytes != 0 && self.observation.is_none())
+            || (bytes != 0 && (self.observation.is_none() || matches!(op, Read::Tree)))
             || shape != expected
         {
             return Err(Fault::Protocol);
@@ -189,11 +189,11 @@ impl Outline {
         self,
         app: &str,
         platform: Platform,
-        png: &[u8],
+        png: Option<&[u8]>,
     ) -> Result<(DeviceState, String), Fault> {
         let c = self.context;
         let state = device_state(app, platform, &c.bundle, c.foreground, &c.lock)?;
-        if self.mode != "outline"
+        if self.mode != if png.is_some() { "outline" } else { "tree" }
             || self.elapsed_ms >= 5000
             || !uuid(&self.revision)
             || !(0..=6).contains(&c.orientation)
@@ -202,7 +202,7 @@ impl Outline {
             return Err(Fault::Protocol);
         }
         if !c.foreground {
-            if !png.is_empty()
+            if png.is_none_or(|bytes| !bytes.is_empty())
                 || !self.nodes.is_empty()
                 || c.width != 0
                 || c.height != 0
@@ -230,7 +230,11 @@ impl Outline {
         }
         let xml = super::projection::render(&self.nodes)?;
         let pixels = |size: u32| (f64::from(size) * c.scale).round() as u32;
-        if !valid_image(png, (pixels(c.width), pixels(c.height))) {
+        if let Some(png) = png {
+            if !valid_image(png, (pixels(c.width), pixels(c.height))) {
+                return Err(Fault::Protocol);
+            }
+        } else if c.width > 16384 || c.height > 16384 || c.scale < 1.0 {
             return Err(Fault::Protocol);
         }
         Ok((state, xml))
