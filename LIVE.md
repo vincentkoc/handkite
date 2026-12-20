@@ -15,6 +15,15 @@ Only [explicit WDA sessions](docs/service.md#use-wda-explicitly) support
 target steps, local paths and the optional video adapter. They require an
 unlocked USB test phone. Live never switches backends after a refusal.
 
+For a foreground check, pass `--status-only` before `--agent`. Runner
+returns `foreground` and the selected app ID (null when backgrounded).
+No screen or tree is captured, including on refresh and task transitions.
+This mode requires Runner. It never identifies an unrelated foreground app.
+In a normal Runner session send
+`{"type":"status","view_id":"<current view>","revision":7}` for a single
+capture-free check. Use the actual revision. Each check spends one step
+and replaces the previous view. Foreground state cannot establish unlock.
+
 ## Try it without a phone
 
 From the repository root, use Python 3.11+, Node 22+ and the pinned Rust toolchain.

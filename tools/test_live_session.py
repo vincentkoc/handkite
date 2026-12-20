@@ -41,6 +41,29 @@ def controlled(*replies):
 
 
 class LiveTests(unittest.TestCase):
+    def test_status_only_never_captures_even_across_refreshes(self):
+        tools = {"tools": [{"name": "handkite_status"}, {"name": "handkite_observe"}]}
+
+        def status(app, revision):
+            return result(
+                {
+                    "backend": "native",
+                    "revision_scope": "read_only",
+                    "allowed_actions": [],
+                    "revision": revision,
+                    "device": "phone",
+                    "state": {"foreground_app": app},
+                }
+            )
+
+        phone = Fake([tools, status(None, 1), status("example.app", 2), status("other.app", 3)])
+        live = LiveSession(phone, status_only=True)
+        self.assertFalse(live.start()["foreground"])
+        self.assertTrue(live.advance({"type": "refresh", "revision": 1})["foreground"])
+        with self.assertRaisesRegex(DriverError, "runner_view_mismatch"):
+            live.advance({"type": "status", "revision": 2})
+        self.assertEqual([p["name"] for _, p in phone.calls[1:]], ["handkite_status"] * 3)
+
     def test_one_rpc_for_a_step_and_bounded_read_only_projection(self):
         live = controlled(view(), view(8, effect="changed"))
         state = live.start()

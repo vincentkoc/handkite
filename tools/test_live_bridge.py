@@ -55,6 +55,17 @@ class Counter:
         self.requests.append(request)
         if method == "native_read":
             self.revision += 1
+            if request["kind"] == "status":
+                return {
+                    "type": "status",
+                    "status": {
+                        "backend": "native",
+                        "device": "phone",
+                        "revision": self.revision,
+                        "state": {"lock": "uncertain", "wda_ready": False, "foreground_app": "example.app"},
+                        "window": {"started_unix_ms": 1, "finished_unix_ms": 2},
+                    },
+                }
             return {
                 "type": "observed_outline",
                 "navigation_only": False,
@@ -140,12 +151,17 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(first["targets"], [])
                     second = await asyncio.to_thread(live.advance, {"type": "refresh", "revision": 7})
                     self.assertEqual(second["revision"], 8)
+                    status = await asyncio.to_thread(live.advance, {"type": "status", "revision": 8})
+                    self.assertTrue(status["foreground"])
+                    self.assertNotIn("accessibility_tree", status)
                     self.assertIsNone(phone.revision)
                     self.assertFalse(phone.control)
                 finally:
                     await asyncio.to_thread(phone.close)
-        self.assertEqual([r["method"] for r in counter.requests], ["native_read"] * 2)
-        self.assertEqual([r["kind"] for r in counter.requests], ["observe_outline"] * 2)
+        self.assertEqual([r["method"] for r in counter.requests], ["native_read"] * 3)
+        self.assertEqual(
+            [r["kind"] for r in counter.requests], ["observe_outline", "observe_outline", "status"]
+        )
 
     async def exercise(self, goals, media=MEDIA):
         counter = Counter()

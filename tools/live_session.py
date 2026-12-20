@@ -28,7 +28,7 @@ def proposal(line):
 class LiveSession:
     """Keep proposals separate from Handkite's authoritative session state."""
 
-    def __init__(self, phone, *, allow_taps=False, limit=12):
+    def __init__(self, phone, *, allow_taps=False, limit=12, status_only=False):
         if type(limit) is not int or not 1 <= limit <= 100:
             raise DriverError("invalid_step_limit")
         self.phone = phone
@@ -38,6 +38,8 @@ class LiveSession:
         self.revision = None
         self.targets = set()
         self.native_app = None
+        self.status_only = status_only
+        self.runner = False
 
     def start(self, *, video=False, local_first=False):
         if self.device is not None:
@@ -46,7 +48,10 @@ class LiveSession:
         if tools == {"handkite_status", "handkite_observe"}:
             if self.allow_taps or video or local_first:
                 raise DriverError("runner_read_only")
-            return self._runner_view()
+            self.runner = True
+            return self._runner_view(status=self.status_only)
+        if self.status_only:
+            raise DriverError("runner_required")
         if "handkite_observe" not in tools:
             raise DriverError("observation_unavailable")
         if self.allow_taps:
@@ -57,13 +62,16 @@ class LiveSession:
                 raise DriverError("acquire_failed")
         return self._view(self.phone.observe_targets())
 
-    def _runner_view(self, after=None):
-        reply = self.phone.call("handkite_observe", {"tree_format": "outline", "image": "omit"})
+    def _runner_view(self, after=None, *, status=False):
+        if status:
+            reply = self.phone.call("handkite_status")
+        else:
+            reply = self.phone.call("handkite_observe", {"tree_format": "outline", "image": "omit"})
         result = reply["result"]
         if result.get("isError"):
             raise DriverError("runner_read_refused")
         payload = json.loads(result["content"][0]["text"])
-        meta = payload["metadata"]
+        meta = payload if status else payload["metadata"]
         device, app = meta["device"], meta["state"]["foreground_app"]
         revision = meta["revision"]
         if (
@@ -72,30 +80,36 @@ class LiveSession:
             or payload.get("allowed_actions") != []
             or not device
             or self.device not in (None, device)
-            or not app
-            or self.native_app not in (None, app)
+            or (app is None and not status)
+            or (
+                app is not None
+                and (not isinstance(app, str) or not app or self.native_app not in (None, app))
+            )
             or type(revision) is not int
             or revision < 0
             or self.phone.revision is not None
             or self.phone.control
             or (after is not None and revision <= after)
-            or not isinstance(payload.get("accessibility_tree"), str)
+            or (not status and not isinstance(payload.get("accessibility_tree"), str))
         ):
             raise DriverError("runner_view_mismatch")
-        self.device, self.native_app, self.revision = device, app, revision
-        return {
+        self.device, self.native_app, self.revision = device, app or self.native_app, revision
+        view = {
             "type": "view",
             "revision": revision,
             "app": app,
             "backend": "native",
-            "accessibility_tree": payload["accessibility_tree"],
-            "tree_format": payload["tree_format"],
             "targets": [],
             "can_tap": False,
             "remaining": self.remaining,
             "effect": None,
             "elapsed_ms": reply["elapsed_ms"],
         }
+        if status:
+            view["foreground"] = app is not None
+        else:
+            view.update(accessibility_tree=payload["accessibility_tree"], tree_format=payload["tree_format"])
+        return view
 
     def _view(self, reply, *, tapped=False, after=None):
         result = reply["result"]
@@ -156,7 +170,8 @@ class LiveSession:
         if self.remaining == 0:
             raise DriverError("step_limit")
         refresh = command == {"type": "refresh", "revision": revision}
-        if not refresh and (
+        status = self.runner and command == {"type": "status", "revision": revision}
+        if not (refresh or status) and (
             not self.allow_taps
             or command.get("type") != "tap"
             or set(command) != {"type", "revision", "target_id"}
@@ -167,8 +182,8 @@ class LiveSession:
         self.revision = None
         self.targets.clear()
         self.remaining -= 1
+        if self.runner:
+            return self._runner_view(after=revision, status=status or self.status_only)
         if refresh:
-            if self.native_app:
-                return self._runner_view(after=revision)
             return self._view(self.phone.observe_targets(), after=revision)
         return self._view(self.phone.step(command["target_id"]), tapped=True, after=revision)
