@@ -305,6 +305,7 @@ mod tests {
             next: None,
             targets: vec![],
             after_image: Some(crate::wire::WireImageObservation {
+                backend: None,
                 device: DeviceKey::new("fixture").unwrap(),
                 window: ObservationWindow {
                     started_unix_ms: 1,
@@ -350,6 +351,7 @@ mod tests {
             },
             effect: ObservedEffect::Changed,
             next: Some(crate::wire::WireObservation {
+                backend: None,
                 effect_updates: Vec::new(),
                 device: DeviceKey::new("fixture").unwrap(),
                 revision: Revision(8),

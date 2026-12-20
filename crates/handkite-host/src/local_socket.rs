@@ -16,6 +16,17 @@ const READ_POLL: Duration = Duration::from_millis(100);
 const RESPONSE_BUDGET: Duration = Duration::from_secs(15);
 const WRITE_POLL: Duration = Duration::from_millis(100);
 
+/// Share framing, owner checks, deadlines and reply limits across local backends.
+pub trait Dispatcher {
+    fn dispatch(&self, request: Request) -> Reply;
+}
+
+impl<A: DeviceAdapter> Dispatcher for Controller<A> {
+    fn dispatch(&self, request: Request) -> Reply {
+        dispatch(self, request)
+    }
+}
+
 /// The listener cannot outlive the process lock that authorized its creation.
 pub struct ServiceListener<'a> {
     listener: UnixListener,
@@ -28,9 +39,9 @@ impl ServiceListener<'_> {
     }
 
     /// Stop accepting new work after the daemon observes a shutdown signal.
-    pub fn serve_until<A: DeviceAdapter>(
+    pub fn serve_until(
         self,
-        controller: &Controller<A>,
+        controller: &impl Dispatcher,
         should_stop: impl Fn() -> bool,
     ) -> io::Result<()> {
         serve_until(self.listener, controller, should_stop)
@@ -162,9 +173,9 @@ pub fn serve<A: DeviceAdapter>(
     Ok(())
 }
 
-pub fn serve_until<A: DeviceAdapter>(
+pub fn serve_until(
     listener: UnixListener,
-    controller: &Controller<A>,
+    controller: &impl Dispatcher,
     should_stop: impl Fn() -> bool,
 ) -> io::Result<()> {
     accept_until(listener, &should_stop, |mut stream| {
@@ -190,16 +201,34 @@ fn accept_until(
                 }
                 serve_stream(stream)?;
             }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) =>
-            {
-                std::thread::sleep(Duration::from_millis(100));
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                // A client opens a new socket for each request. Wake on the
+                // next connection, with the same bound on idle stop checks.
+                wait_for_connection(&listener, 100)?;
             }
             Err(error) => return Err(error),
         }
+    }
+    Ok(())
+}
+
+fn wait_for_connection(listener: &UnixListener, timeout_ms: i32) -> io::Result<()> {
+    let mut item = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: the listener owns the descriptor throughout poll. One writable
+    // pollfd is supplied and the call retains no pointer after returning.
+    let count = unsafe { libc::poll(&mut item, 1, timeout_ms) };
+    if count < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    } else if item.revents & (libc::POLLNVAL | libc::POLLERR | libc::POLLHUP) != 0 {
+        return Err(io::Error::other("local listener unavailable"));
     }
     Ok(())
 }
@@ -211,9 +240,9 @@ pub(crate) fn handle<A: DeviceAdapter>(
     handle_checked(stream, controller, &|| false)
 }
 
-fn handle_checked<A: DeviceAdapter>(
+fn handle_checked(
     stream: &mut UnixStream,
-    controller: &Controller<A>,
+    controller: &impl Dispatcher,
     should_stop: &impl Fn() -> bool,
 ) -> io::Result<()> {
     let request = read_request_until(stream, should_stop, Instant::now() + REQUEST_BUDGET);
@@ -223,7 +252,7 @@ fn handle_checked<A: DeviceAdapter>(
     let _operation = crate::timing::Span::operation("service_request");
     let reply = match request {
         Ok(bytes) => match serde_json::from_slice::<Request>(&bytes) {
-            Ok(request) if !should_stop() => dispatch(controller, request),
+            Ok(request) if !should_stop() => controller.dispatch(request),
             Ok(_) => return Ok(()),
             Err(_) => Reply::error("InvalidRequest"),
         },
@@ -398,6 +427,29 @@ mod tests {
         setter.join().unwrap();
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
         assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn listener_wakes_for_next_request_without_waiting_for_idle_deadline() {
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("socket");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let connecting = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            UnixStream::connect(socket).unwrap()
+        });
+        let started = Instant::now();
+        loop {
+            wait_for_connection(&listener, 5000).unwrap();
+            match listener.accept() {
+                Ok(_) => break,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(error) => panic!("listener failed: {error}"),
+            }
+        }
+        assert!(started.elapsed() < Duration::from_secs(4));
+        connecting.join().unwrap();
     }
 
     #[test]

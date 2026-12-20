@@ -10,9 +10,23 @@ use handkite_core::protocol::{
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeRead {
+    Status,
+    Observe,
+    ObserveOutline,
+    ObserveImage,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    /// Older WDA services reject the new method before any screen capture.
+    NativeRead {
+        kind: NativeRead,
+        device: DeviceKey,
+    },
     ObserveAlert {
         device: DeviceKey,
     },
@@ -172,6 +186,8 @@ fn capture_check<'de, D: serde::Deserializer<'de>>(
 
 #[derive(Serialize, Deserialize)]
 pub struct WireStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<crate::host_config::Backend>,
     pub device: DeviceKey,
     pub revision: Revision,
     pub window: ObservationWindow,
@@ -181,6 +197,7 @@ pub struct WireStatus {
 impl From<Observation> for WireStatus {
     fn from(value: Observation) -> Self {
         Self {
+            backend: None,
             device: value.device,
             revision: value.revision,
             window: value.window,
@@ -191,6 +208,8 @@ impl From<Observation> for WireStatus {
 
 #[derive(Serialize, Deserialize)]
 pub struct WireObservation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<crate::host_config::Backend>,
     pub device: DeviceKey,
     pub revision: Revision,
     pub window: ObservationWindow,
@@ -204,6 +223,8 @@ pub struct WireObservation {
 
 #[derive(Serialize, Deserialize)]
 pub struct WireImageObservation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<crate::host_config::Backend>,
     pub device: DeviceKey,
     pub window: ObservationWindow,
     pub screenshot_format: ImageFormat,
@@ -216,6 +237,7 @@ impl From<ImageObservation> for WireImageObservation {
     fn from(value: ImageObservation) -> Self {
         let _timing = crate::timing::Span::new("wire_image_encode");
         Self {
+            backend: None,
             device: value.device,
             window: value.window,
             screenshot_format: value.screenshot.format,
@@ -230,6 +252,7 @@ impl From<Observation> for WireObservation {
     fn from(value: Observation) -> Self {
         let _timing = crate::timing::Span::new("wire_image_encode");
         Self {
+            backend: None,
             device: value.device,
             revision: value.revision,
             window: value.window,
@@ -246,6 +269,7 @@ impl From<Observation> for WireObservation {
 impl From<handkite_core::controller::NavigationObservation> for WireObservation {
     fn from(value: handkite_core::controller::NavigationObservation) -> Self {
         Self {
+            backend: None,
             device: value.device,
             revision: value.revision,
             window: value.window,
@@ -277,6 +301,7 @@ pub fn dispatch<A: DeviceAdapter>(controller: &Controller<A>, request: Request) 
         }
     );
     let result = match request {
+        Request::NativeRead { .. } => return Reply::error("BackendMismatch"),
         Request::ObserveAlert { device } => {
             controller
                 .observe_alert(&device)
@@ -333,6 +358,7 @@ pub fn dispatch<A: DeviceAdapter>(controller: &Controller<A>, request: Request) 
                 .observe_navigation(&device)
                 .map(|observation| Reply::Status {
                     status: WireStatus {
+                        backend: None,
                         device: observation.device,
                         revision: observation.revision,
                         window: observation.window,

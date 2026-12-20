@@ -140,14 +140,29 @@ fn unsafe_socket_entries_are_never_removed() {
     assert_eq!(fs::read(&target).unwrap(), b"keep\n");
 }
 
+// Darwin may briefly retain the endpoint after its last listener is
+// dropped. Wait only for the test-owned socket to become a stale fixture.
+fn stale_fixture(layout: &crate::service_layout::ServiceLayout) -> Metadata {
+    drop(bind_protected(&layout.runtime_directory()).unwrap());
+    let socket = layout.socket();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match require_no_listener(&socket) {
+            Ok(()) => return fs::metadata(&socket).unwrap(),
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => panic!("test socket did not retire: {e}"),
+        }
+    }
+}
+
 #[test]
 fn socket_replacement_or_metadata_change_after_probe_is_preserved() {
     let (_scratch, layout) = socket_fixture();
     let owner = ServiceLock::acquire(layout.clone()).unwrap();
     let socket = layout.socket();
-    drop(bind_protected(&layout.runtime_directory()).unwrap());
-    let original = fs::metadata(&socket).unwrap();
-    require_no_listener(&socket).unwrap();
+    let original = stale_fixture(&layout);
     let held = socket.with_extension("held");
     fs::rename(&socket, &held).unwrap();
     let live_replacement = bind_protected(&layout.runtime_directory()).unwrap();
@@ -159,9 +174,7 @@ fn socket_replacement_or_metadata_change_after_probe_is_preserved() {
     drop(live_replacement);
     // Use a fresh stale fixture: Darwin can retain a recently connected endpoint briefly.
     fs::remove_file(&socket).unwrap();
-    drop(bind_protected(&layout.runtime_directory()).unwrap());
-    let original = fs::metadata(&socket).unwrap();
-    require_no_listener(&socket).unwrap();
+    let original = stale_fixture(&layout);
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o640)).unwrap();
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
     assert!(remove_unchanged_socket(&owner, &original).is_err());

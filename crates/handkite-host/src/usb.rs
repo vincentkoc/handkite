@@ -88,6 +88,30 @@ impl PinnedUsb {
     }
 
     pub async fn provider(&self) -> Result<Arc<dyn IdeviceProvider>, UsbError> {
+        Ok(Arc::new(self.provider_route().await?.provider()))
+    }
+
+    /// Only an explicit refusal means the newly launched test is still starting.
+    /// Check the route again before sending the authenticated greeting.
+    pub(crate) async fn connect_runner(
+        &self,
+        port: u16,
+    ) -> Result<Option<idevice::IdeviceSocket>, UsbError> {
+        let before = self.provider_route().await?;
+        let device = match before.provider().connect(port).await {
+            Ok(device) => device,
+            Err(idevice::IdeviceError::Usbmuxd(
+                idevice::usbmuxd::errors::UsbmuxdError::ConnectionRefused,
+            )) => return Ok(None),
+            Err(_) => return Err(UsbError::Unavailable),
+        };
+        if self.provider_route().await? != before {
+            return Err(UsbError::AmbiguousIdentity);
+        }
+        device.get_socket().map(Some).ok_or(UsbError::Unavailable)
+    }
+
+    async fn provider_route(&self) -> Result<Route, UsbError> {
         // Preserve the existing live provider's pinned-library transport behavior.
         let mut mux = tokio::time::timeout(QUERY_TIMEOUT, fixed_address().connect(0))
             .await
@@ -114,7 +138,7 @@ impl PinnedUsb {
                 })
                 .collect(),
         };
-        Ok(Arc::new(select(inventory, &self.expected)?.provider()))
+        select(inventory, &self.expected)
     }
 
     #[cfg(target_os = "macos")]

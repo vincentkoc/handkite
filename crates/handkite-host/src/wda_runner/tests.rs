@@ -151,7 +151,9 @@ async fn explicit_errors_still_end_an_authorization_wait_immediately() {
                     .unwrap();
                 pending().await
             },
-            || async { panic!("failed authorization cannot probe readiness") },
+            || -> std::future::Ready<Option<HttpResponse>> {
+                panic!("failed authorization cannot probe readiness")
+            },
             deadline(),
         )
         .await;
@@ -167,9 +169,8 @@ async fn explicit_errors_still_end_an_authorization_wait_immediately() {
     }
 }
 
-#[test]
-fn authorization_timeout_is_a_runner_argument_without_changing_environment_or_filters() {
-    let config = TestConfig {
+fn test_config() -> TestConfig {
+    TestConfig {
         runner_bundle_id: "com.example.Runner.xctrunner".into(),
         runner_app_path: "/fixture/Runner.app".into(),
         runner_app_container: "/fixture/container".into(),
@@ -182,7 +183,75 @@ fn authorization_timeout_is_a_runner_argument_without_changing_environment_or_fi
         tests_to_skip: None,
         runner_env: None,
         runner_args: Some(vec!["existing-argument".into()]),
+    }
+}
+
+#[test]
+fn native_plan_limits_the_environment_and_rejects_a_different_installed_runner() {
+    let target = NativeTarget {
+        runner: "org.example.Kite.Tests.xctrunner".into(),
+        app: "org.example.Sample".into(),
     };
+    let plan = TestPlan::Native {
+        target: &target,
+        port: 50231,
+        key: &[23; 32],
+    };
+    assert_eq!(
+        plan.selection(),
+        (target.runner.as_str(), Some(target.app.as_str()), 50231)
+    );
+    let app = || TestConfig {
+        runner_bundle_id: target.runner.clone(),
+        target_bundle_id: Some(target.app.clone()),
+        target_app_path: Some("/fixture/Sample.app".into()),
+        ..test_config()
+    };
+    assert!(matches!(
+        plan.configure(app()),
+        Err(RunnerError::InvalidBundleId)
+    ));
+    let updated = plan
+        .configure(TestConfig {
+            runner_bundle_executable: "HandkiteRunner-Runner".into(),
+            ..app()
+        })
+        .unwrap();
+    assert_eq!(updated.tests_to_run.unwrap(), ["RunnerTests/testServe"]);
+    assert!(updated.target_app_env.is_none());
+    assert!(updated.target_app_args.is_none());
+    assert_eq!(
+        updated.runner_args.unwrap(),
+        ["existing-argument", "-XCUIApplicationStateTimeout", "180"]
+    );
+    let env = updated.runner_env.unwrap();
+    assert_eq!(env.len(), 3);
+    assert_eq!(env["HKR_BUNDLE"].as_string(), Some(target.app.as_str()));
+    assert_eq!(env["HKR_PORT"].as_string(), Some("50231"));
+    assert_eq!(env["HKR_KEY"].as_string().unwrap().len(), 44);
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_native_authentication_ends_the_test_without_a_second_probe() {
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let probes = AtomicUsize::new(0);
+    let result = OwnedTestRunner::start_task(
+        |listener| live(listener, dropped.clone()),
+        || async {
+            probes.fetch_add(1, Ordering::SeqCst);
+            Err::<bool, _>(RunnerError::EndpointUnproven)
+        },
+        deadline(),
+    )
+    .await;
+    assert_eq!(result.err(), Some(RunnerError::EndpointUnproven));
+    assert_eq!(probes.load(Ordering::SeqCst), 1);
+    assert_eq!(dropped.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn authorization_timeout_is_a_runner_argument_without_changing_environment_or_filters() {
+    let config = test_config();
     let updated = authorization_runner_config(config);
     assert_eq!(
         updated.runner_args.unwrap(),
@@ -1070,7 +1139,7 @@ async fn blocked_probe_is_cancelled_at_absolute_deadline_and_task_is_joined() {
             let probe_dropped = probe_dropped.clone();
             async move {
                 let _guard = OnDrop(probe_dropped);
-                pending().await
+                pending::<Option<HttpResponse>>().await
             }
         },
         expires,
@@ -1172,7 +1241,7 @@ async fn cancelled_startup_aborts_the_task_without_detaching() {
         |listener| live(listener, task_dropped),
         move || {
             probing.take().unwrap().send(()).unwrap();
-            pending()
+            pending::<Option<HttpResponse>>()
         },
         deadline(),
     ));
@@ -1448,7 +1517,9 @@ fn live_locked_profile_probe() {
         crate::service_layout::ServiceLayout::current_account().expect("profile_probe_layout");
     let config =
         crate::install_config::load_protected_config(&layout).expect("profile_probe_config");
-    let runner_id = config.wda_runner_bundle_id().expect("profile_probe_runner");
+    let runner_id = config
+        .selected_wda_runner_bundle_id()
+        .expect("profile_probe_runner");
     let usb = crate::usb::PinnedUsb::new(config.binding().usb_id.clone());
     let deadline = Instant::now() + Duration::from_secs(20);
     assert_eq!(
@@ -1497,7 +1568,7 @@ fn live_locked_profile_probe() {
         "profile_probe_key_changed"
     );
     assert!(
-        config.wda_runner_bundle_id() == after.wda_runner_bundle_id(),
+        config.selected_wda_runner_bundle_id() == after.selected_wda_runner_bundle_id(),
         "profile_probe_runner_changed"
     );
     println!(

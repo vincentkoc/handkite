@@ -1,9 +1,10 @@
 //! Own one XCTest task on an explicitly pinned USB device.
 //!
 //! This library does not acquire exclusive device ownership. Callers must establish
-//! that ownership before starting it. Readiness is an observation, not proof that
-//! the HTTP endpoint belongs to the newly launched process.
+//! that ownership before starting it. Native readiness authenticates a fresh
+//! Handkite session. WDA readiness can only report the HTTP endpoint's state.
 
+use crate::host_config::NativeTarget;
 use crate::usb::PinnedUsb;
 use crate::wda_bundle::validate_runner_bundle_id;
 use crate::wda_http::HttpResponse;
@@ -136,13 +137,74 @@ impl std::fmt::Display for RunnerError {
 /// Drop requests host cancellation only. `abort_and_join` stops the exact owned
 /// native runner once and requires native absence plus pinned endpoint refusal.
 #[must_use = "keep the handle alive for the lifetime of the XCTest task"]
-pub struct OwnedWdaRunner {
+pub struct OwnedTestRunner {
     task: Option<JoinHandle<Result<(), RunnerError>>>,
     usb: Option<PinnedUsb>,
     ownership: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     native: Option<native_process::Identity>,
     profile: Option<ProfileExpiry>,
     ready_deadline: Instant,
+    port: u16,
+}
+
+/// Retain the original name for callers that explicitly use WDA.
+pub type OwnedWdaRunner = OwnedTestRunner;
+
+pub(crate) enum TestPlan<'a> {
+    Wda(&'a str),
+    Native {
+        target: &'a NativeTarget,
+        port: u16,
+        key: &'a [u8; 32],
+    },
+}
+
+impl<'a> TestPlan<'a> {
+    fn selection(&self) -> (&'a str, Option<&'a str>, u16) {
+        match self {
+            Self::Wda(id) => (id, None, WDA_PORT),
+            Self::Native { target, port, .. } => (&target.runner, Some(&target.app), *port),
+        }
+    }
+
+    fn configure(&self, mut config: TestConfig) -> Result<TestConfig, RunnerError> {
+        if let Self::Native { target, port, key } = self {
+            use base64::Engine;
+            if config.runner_bundle_executable != "HandkiteRunner-Runner"
+                || config.runner_bundle_id != target.runner
+                || config.target_bundle_id.as_deref() != Some(target.app.as_str())
+                || config.target_app_path.is_none()
+            {
+                return Err(RunnerError::InvalidBundleId);
+            }
+            let mut env = plist::Dictionary::new();
+            env.insert("HKR_PORT".into(), port.to_string().into());
+            env.insert("HKR_BUNDLE".into(), target.app.clone().into());
+            env.insert(
+                "HKR_KEY".into(),
+                base64::engine::general_purpose::STANDARD.encode(key).into(),
+            );
+            config.runner_env = Some(env);
+            config.tests_to_run = Some(vec!["RunnerTests/testServe".into()]);
+        }
+        Ok(authorization_runner_config(config))
+    }
+}
+
+trait Ready {
+    fn check(self) -> Result<bool, RunnerError>;
+}
+
+impl Ready for Option<HttpResponse> {
+    fn check(self) -> Result<bool, RunnerError> {
+        Ok(self.as_ref().is_some_and(strict_ready))
+    }
+}
+
+impl Ready for Result<bool, RunnerError> {
+    fn check(self) -> Result<bool, RunnerError> {
+        self
+    }
 }
 
 /// Read-only task liveness for a blocking action worker. It cannot cancel the runner.
@@ -155,7 +217,7 @@ impl RunnerLiveness {
     }
 }
 
-impl OwnedWdaRunner {
+impl OwnedTestRunner {
     /// Look up one exact installed `.xctrunner` bundle and start it once.
     ///
     /// The timeout must be positive and at most 120 seconds. One absolute deadline
@@ -172,6 +234,56 @@ impl OwnedWdaRunner {
         startup_timeout: Duration,
         owns: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Result<Self, RunnerError> {
+        let wda = UsbWda::new(usb.clone());
+        Self::launch(
+            usb,
+            TestPlan::Wda(runner_bundle_id),
+            startup_timeout,
+            owns,
+            || async {
+                wda.request("GET", "/status", b"", STATUS_TIMEOUT)
+                    .await
+                    .ok()
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn start_native<P, PF>(
+        usb: PinnedUsb,
+        target: &NativeTarget,
+        port: u16,
+        key: &[u8; 32],
+        owns: impl Fn() -> bool + Send + Sync + 'static,
+        probe: P,
+    ) -> Result<Self, RunnerError>
+    where
+        P: FnMut() -> PF,
+        PF: Future<Output = Result<bool, RunnerError>>,
+    {
+        Self::launch(
+            usb,
+            TestPlan::Native { target, port, key },
+            MAX_STARTUP_TIMEOUT,
+            owns,
+            probe,
+        )
+        .await
+    }
+
+    async fn launch<P, PF>(
+        usb: PinnedUsb,
+        plan: TestPlan<'_>,
+        startup_timeout: Duration,
+        owns: impl Fn() -> bool + Send + Sync + 'static,
+        probe: P,
+    ) -> Result<Self, RunnerError>
+    where
+        P: FnMut() -> PF,
+        PF: Future,
+        PF::Output: Ready,
+    {
+        let (runner_bundle_id, target_bundle_id, port) = plan.selection();
         validate_runner_bundle_id(runner_bundle_id).map_err(|_| RunnerError::InvalidBundleId)?;
         let deadline = startup_deadline(startup_timeout)?;
         let owns: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(owns);
@@ -187,16 +299,19 @@ impl OwnedWdaRunner {
                 let mut proxy = InstallationProxyClient::connect(&*provider)
                     .await
                     .map_err(|error| transport_failure(&error, RunnerError::LookupFailed))?;
-                let config =
-                    TestConfig::from_installation_proxy(&mut proxy, runner_bundle_id, None)
-                        .await
-                        .map_err(|error| transport_failure(&error, RunnerError::LookupFailed))?;
-                let config = authorization_runner_config(config);
+                let config = TestConfig::from_installation_proxy(
+                    &mut proxy,
+                    runner_bundle_id,
+                    target_bundle_id,
+                )
+                .await
+                .map_err(|error| transport_failure(&error, RunnerError::LookupFailed))?;
+                let config = plan.configure(config)?;
                 let profile = Some(admit_profile(
                     runner_profile(&*provider, runner_bundle_id, deadline).await,
                     SystemTime::now(),
                 )?);
-                require_port_vacant(provider.connect(WDA_PORT), deadline).await?;
+                require_port_vacant(provider.connect(port), deadline).await?;
                 Ok((provider, config, profile))
             },
             deadline,
@@ -217,7 +332,6 @@ impl OwnedWdaRunner {
         {
             return Err(RunnerError::NativeProcess(NativeProcessStep::Preexisting));
         }
-        let wda = UsbWda::new(usb.clone());
         let launch_owns = Arc::clone(&owns);
         let mut runner = Self::start_task(
             move |mut listener| async move {
@@ -229,15 +343,11 @@ impl OwnedWdaRunner {
                     .await
                     .map_err(|error| transport_failure(&error, RunnerError::RunnerFailed))
             },
-            || async {
-                // The outer absolute deadline also covers USB discovery/connect.
-                wda.request("GET", "/status", b"", STATUS_TIMEOUT)
-                    .await
-                    .ok()
-            },
+            probe,
             deadline,
         )
         .await?;
+        runner.port = port;
         runner.usb = Some(usb.clone());
         runner.ownership = Some(Arc::clone(&owns));
         runner.profile = profile;
@@ -284,6 +394,7 @@ impl OwnedWdaRunner {
     /// Join the cancelled host task and observe pinned endpoint refusal within
     /// one deadline. Cancellation keeps the abort guard; it never proves cleanup.
     pub async fn abort_and_join(mut self) -> Result<(), RunnerError> {
+        let port = self.port;
         let usb = self.usb.clone();
         let native = self.native.clone();
         let ownership = self.ownership.clone();
@@ -314,7 +425,7 @@ impl OwnedWdaRunner {
                     {
                         return Err(RunnerError::EndpointBusy);
                     }
-                    endpoint_vacant(&usb).await?;
+                    port_vacant(&usb, port).await?;
                     if !owns() {
                         return Err(RunnerError::OwnershipLost);
                     }
@@ -399,7 +510,8 @@ impl OwnedWdaRunner {
         R: FnOnce(PlanListener) -> F,
         F: Future<Output = Result<(), RunnerError>> + Send + 'static,
         P: FnMut() -> PF,
-        PF: Future<Output = Option<HttpResponse>>,
+        PF: Future,
+        PF::Output: Ready,
     {
         if Instant::now() >= deadline {
             return Err(RunnerError::StartupTimedOut);
@@ -416,6 +528,7 @@ impl OwnedWdaRunner {
             native: None,
             profile: None,
             ready_deadline: deadline,
+            port: WDA_PORT,
         };
         // Snapshot the reason at expiry and keep a witness to listener closure.
         let mut diagnostic = Vec::new();
@@ -442,7 +555,8 @@ impl OwnedWdaRunner {
     ) -> Result<Instant, RunnerError>
     where
         P: FnMut() -> PF,
-        PF: Future<Output = Option<HttpResponse>>,
+        PF: Future,
+        PF::Output: Ready,
     {
         let mut begun = phase.clone();
         let mut finished = phase.clone();
@@ -453,7 +567,7 @@ impl OwnedWdaRunner {
                 .await
                 .map_err(|_| RunnerError::RunnerExited)?;
             loop {
-                if probe().await.as_ref().is_some_and(strict_ready) {
+                if probe().await.check()? {
                     return Ok(());
                 }
                 sleep(POLL_INTERVAL).await;
@@ -505,18 +619,22 @@ impl OwnedWdaRunner {
 /// Check the pinned device's WDA port without creating a session or runner.
 /// A refusal proves vacancy only at this instant; callers must exclude restarts.
 pub async fn endpoint_vacant(usb: &PinnedUsb) -> Result<(), RunnerError> {
+    port_vacant(usb, WDA_PORT).await
+}
+
+async fn port_vacant(usb: &PinnedUsb, port: u16) -> Result<(), RunnerError> {
     let provider = usb
         .provider()
         .await
         .map_err(|_| RunnerError::LookupFailed)?;
     require_port_vacant(
-        provider.connect(WDA_PORT),
+        provider.connect(port),
         Instant::now() + VACANCY_TIMEOUT + Duration::from_secs(1),
     )
     .await
 }
 
-impl Drop for OwnedWdaRunner {
+impl Drop for OwnedTestRunner {
     fn drop(&mut self) {
         if let Some(task) = &self.task {
             task.abort();

@@ -15,6 +15,7 @@ pub mod launchd_observation;
 pub mod local_client;
 pub mod local_socket;
 pub mod mcp;
+pub mod native;
 pub mod native_lock;
 pub mod pacing;
 pub mod pin_backend;
