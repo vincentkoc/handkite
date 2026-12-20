@@ -14,6 +14,7 @@ pub(super) enum Read {
     Hello,
     Status,
     Outline,
+    Tree,
     Shutdown,
 }
 
@@ -23,6 +24,7 @@ impl Read {
             Self::Hello => r#""op":"hello""#,
             Self::Status => r#""op":"status""#,
             Self::Outline => r#""op":"observe","mode":"outline""#,
+            Self::Tree => r#""op":"observe","mode":"tree""#,
             Self::Shutdown => r#""op":"shutdown""#,
         };
         format!(r#"{{"v":1,"id":{id},{fields}}}"#).into_bytes()

@@ -31,6 +31,9 @@ pub(super) fn native_read(reply: &Reply) -> bool {
     use handkite_core::protocol::LockState;
     let (source, state) = match reply {
         Reply::Status { status } => (status.backend, &status.state),
+        Reply::ObservedTree { status, .. } if status.state.foreground_app.is_some() => {
+            (status.backend, &status.state)
+        }
         Reply::Observed { observation }
         | Reply::ObservedOutline {
             observation,

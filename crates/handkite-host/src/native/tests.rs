@@ -36,7 +36,27 @@ fn outline() -> Value {
 fn checked(body: Value, png: &[u8]) -> Result<(DeviceState, String), Fault> {
     serde_json::from_value::<model::Outline>(body)
         .map_err(|_| Fault::Protocol)?
-        .validate(APP, Platform::Phone, png)
+        .validate(APP, Platform::Phone, Some(png))
+}
+
+#[test]
+fn tree_reads_require_the_requested_mode_and_forbid_attachments() {
+    let mut body = outline();
+    body["mode"] = json!("tree");
+    let tree = |body| {
+        serde_json::from_value::<model::Outline>(body)
+            .unwrap()
+            .validate(APP, Platform::Phone, None)
+    };
+    assert!(tree(body.clone()).is_ok());
+    assert!(tree(outline()).is_err());
+    assert!(checked(body.clone(), &sample()).is_err());
+    assert!(checked(outline(), &[]).is_err());
+    let reply: Reply =
+        serde_json::from_value(json!({"v":1,"id":2,"pngBytes":1,"observation":body})).unwrap();
+    assert!(reply.check(Read::Tree, 2, 1).is_err());
+    body["nodes"][1]["parent"] = json!(9);
+    assert!(tree(body).is_err());
 }
 
 #[test]

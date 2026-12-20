@@ -11,6 +11,10 @@ or stop. The tree can contain private app data. Runner never grants input
 or starts a WDA feed. It rejects `--allow-taps`, `--local-first` and
 `--share-screen` before starting the agent.
 
+Update Runner before using Live. Each native text view reads one accessibility
+snapshot without taking screenshots. It cannot confirm visual stability.
+Older Runner builds may reject the request and close the connection.
+
 Only [explicit WDA sessions](docs/service.md#use-wda-explicitly) support
 target steps, local paths and the optional video adapter. They require an
 unlocked USB test phone. Live never switches backends after a refusal.
