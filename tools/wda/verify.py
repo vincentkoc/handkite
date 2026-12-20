@@ -61,6 +61,10 @@ def products(output: Path) -> tuple[Path, Path, Path]:
             raise ValueError("products_unsafe")
     if not app.is_relative_to(root / "Debug-iphoneos"):
         raise ValueError("products_wrong_platform")
+    # The native XCTest also uses HandkiteRunner.xctest and the same display name.
+    library = test / "Frameworks/WebDriverAgentLib.framework/WebDriverAgentLib"
+    if not no_symlinks(library, root) or not library.is_file() or not library.stat().st_size:
+        raise ValueError("wda_library_missing")
     return app, test, run
 
 

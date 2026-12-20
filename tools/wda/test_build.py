@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import os
 from pathlib import Path
+import plistlib
 import tempfile
 import unittest
 from unittest import mock
@@ -12,6 +13,22 @@ assert SPEC and SPEC.loader
 build = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(build)
 MODERN_UDID = "00008120-00123456789A1234"
+
+
+def runner_fixture(root):
+    app = root / "DerivedData/Build/Products/Debug-iphoneos/HandkiteRunner-Runner.app"
+    plugin = app / "PlugIns/HandkiteRunner.xctest"
+    plugin.mkdir(parents=True)
+    primary = {"CFBundleIconName": "AppIcon", "CFBundleIconFiles": ["AppIcon60x60"]}
+    (app / "Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleDisplayName": "Handkite Runner",
+        "CFBundleExecutable": "HandkiteRunner-Runner",
+        "CFBundleIcons": {"CFBundlePrimaryIcon": primary},
+    }))
+    for folder in (app, plugin):
+        (folder / "AppIcon60x60@2x.png").write_bytes(b"icon")
+        (folder / "Assets.car").write_bytes(b"catalog")
+    return app
 
 
 def project_fixture():
@@ -104,6 +121,19 @@ class BuildTests(unittest.TestCase):
         self.check_build_destination(False)
         self.check_build_destination(True)
 
+    def test_missing_or_stale_wrapper_branding_fails_the_build(self):
+        for filename in ("Info.plist", "AppIcon60x60@2x.png", "Assets.car"):
+            with self.subTest(filename=filename), tempfile.TemporaryDirectory() as directory:
+                app = runner_fixture(Path(directory))
+                build.check_runner_app(app)
+                path = app / filename
+                path.write_bytes(plistlib.dumps({}) if filename == "Info.plist" else b"old")
+                with self.assertRaisesRegex(ValueError, "runner_appearance_mismatch"):
+                    build.check_runner_app(app)
+                path.unlink()
+                with self.assertRaisesRegex(ValueError, "runner_appearance_mismatch"):
+                    build.check_runner_app(app)
+
     def test_unsigned_build_disables_signing_without_provisioning(self):
         self.check_build_destination(False, unsigned=True)
 
@@ -135,6 +165,8 @@ class BuildTests(unittest.TestCase):
             def xcode(*args, **kwargs):
                 self.assertEqual(report.call_args_list, messages)
                 kwargs["stdout"].write(b"private Xcode output\n")
+                if not returncode:
+                    runner_fixture(output)
                 return mock.Mock(returncode=returncode)
 
             with (

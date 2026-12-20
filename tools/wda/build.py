@@ -6,13 +6,14 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import plistlib
 import re
 import subprocess
 import tarfile
 import time
 
 
-SOURCE_COMMIT = "1262085ed9a13ef4e0d0e222cf0a918ecfe4b565"
+SOURCE_COMMIT = "b0f8e52a7b1ad27d152d0d7cb96acc9322af17be"
 SOURCE_SUBDIRECTORY = "packages/webdriveragent"
 PROJECT_SHA256 = "bbc76ffc83962e55e6a0f941e86e71ee978d501b0e29c388579788a48056c3f3"
 SCHEME_SHA256 = "73d246bbc783189cc0400a3f93a6f4174a86396d522f92c7c525598292f9daba"
@@ -117,6 +118,31 @@ def resolved_settings(project: Path, team: str, udid: str, bundle_id: str,
     return settings
 
 
+def check_runner_app(app: Path) -> None:
+    """Xcode may finish successfully even if its scheme post-action failed."""
+    plugin = app / "PlugIns/HandkiteRunner.xctest"
+    try:
+        with (app / "Info.plist").open("rb") as stream:
+            info = plistlib.load(stream)
+        primary = info["CFBundleIcons"]["CFBundlePrimaryIcon"]
+        if (
+            info["CFBundleDisplayName"] != "Handkite Runner"
+            or info["CFBundleExecutable"] != "HandkiteRunner-Runner"
+            or primary["CFBundleIconName"] != "AppIcon"
+            or "AppIcon60x60" not in primary["CFBundleIconFiles"]
+        ):
+            raise ValueError
+        for filename in ("AppIcon60x60@2x.png", "Assets.car"):
+            target = app / filename
+            source = plugin / filename
+            if not target.is_file() or target.is_symlink() or not target.stat().st_size:
+                raise ValueError
+            if source.is_symlink() or source.read_bytes() != target.read_bytes():
+                raise ValueError
+    except (OSError, ValueError, TypeError, KeyError, plistlib.InvalidFileException) as error:
+        raise ValueError("runner_appearance_mismatch") from error
+
+
 def progress(phase: str, started: float) -> None:
     print(f"wda_build_phase={phase} elapsed_seconds={time.monotonic() - started:.1f}", flush=True)
 
@@ -187,6 +213,7 @@ def build(source: Path, output: Path, team: str, udid: str, bundle_id: str,
         )
     if result.returncode:
         raise ValueError("xcode_build_failed")
+    check_runner_app(output / "DerivedData/Build/Products/Debug-iphoneos/HandkiteRunner-Runner.app")
 
 
 def main() -> int:

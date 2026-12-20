@@ -28,6 +28,9 @@ def fixture(directory: str) -> tuple[Path, Path, Path]:
     (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": RUNNER}))
     (app / "embedded.mobileprovision").write_bytes(b"fixture")
     (test / "test-binary").write_bytes(b"fixture")
+    library = test / "Frameworks/WebDriverAgentLib.framework/WebDriverAgentLib"
+    library.parent.mkdir(parents=True)
+    library.write_bytes(b"fixture")
     run = root / "HandkiteRunner.xctestrun"
     run.write_bytes(b"fixture")
     return output, app, run
@@ -73,6 +76,19 @@ class VerifyTests(unittest.TestCase):
             run.with_name("extra.xctestrun").write_bytes(b"other")
             with self.assertRaisesRegex(ValueError, "products_ambiguous"):
                 verify.products(output)
+
+    def test_same_named_non_wda_product_is_rejected_before_signing_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output, app, _ = fixture(directory)
+            library = app / "PlugIns/HandkiteRunner.xctest/Frameworks/WebDriverAgentLib.framework/WebDriverAgentLib"
+            library.unlink()
+            with mock.patch.object(verify, "signature") as signer:
+                with self.assertRaisesRegex(ValueError, "wda_library_missing"):
+                    verify.verify(output, TEAM, UDID, RUNNER, CERT)
+                library.symlink_to(app / "Info.plist")
+                with self.assertRaisesRegex(ValueError, "wda_library_missing"):
+                    verify.verify(output, TEAM, UDID, RUNNER, CERT)
+                signer.assert_not_called()
 
     def test_symlinked_nested_code_is_rejected_before_signer(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -172,7 +188,7 @@ class VerifyTests(unittest.TestCase):
                 mock.patch.object(verify, "profile", return_value=(150.5, 7.0)) as profile,
             ):
                 result = verify.verify(output, TEAM, MODERN_UDID, RUNNER, CERT)
-            self.assertEqual(signer.call_count, 2)
+            self.assertEqual(signer.call_count, 3)
             profile.assert_called_once_with(app, TEAM, MODERN_UDID, RUNNER, CERT, 72, mock.ANY)
             self.assertEqual(len(result["runner_tree_sha256"]), 64)
             self.assertEqual(result["xctestrun_sha256"], verify.hash_file(run))

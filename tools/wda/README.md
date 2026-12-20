@@ -1,17 +1,35 @@
 # Build and verify an iOS WDA runner
 
-This is an explicit Xcode-managed route for a Handkite-owned iOS XCTest runner. It is separate from the macOS host release. The [source pin](SOURCE.md) identifies the one fork revision accepted by the build command.
+The public Handkite host speaks WebDriverAgent (WDA). Build the
+[pinned fork](SOURCE.md) and install **one** development-signed app,
+`HandkiteRunner-Runner.app`. iOS displays **Handkite Runner**. It contains
+the WDA test plug-in. You do not need a fixture app or a second runner.
+
+The separate native XCTest runner can have the same name and icon. It
+uses another protocol. The verifier checks for the embedded WDA library
+before checking signatures. Never select the runner by its label alone.
+
+## Build on a Mac
 
 Use a trusted Mac with Xcode, an exact device UDID, an independently chosen Apple development team, and a clean checkout of the pinned source. The build and verification tools support Python 3.9 or later, including Xcode's native `/usr/bin/python3`. Select a new output directory outside both repositories. The command creates that directory once and preserves it on failure.
 
+Set `WDA_SOURCE` to the absolute path of the checkout at the pinned commit.
+Set `WDA_OUTPUT` to a new private directory using an absolute path.
+Use your team ID, the selected phone's UDID and a base bundle identifier
+you control. Keep the values out of source control.
+
 ```sh
 python3 tools/wda/build.py \
-  --source /absolute/pinned/handkite-wda \
-  --output /absolute/private/wda-build \
-  --team ABCDE12345 \
-  --udid 00008120-00123456789A1234 \
-  --bundle-id com.example.HandkiteRunner
+  --source "$WDA_SOURCE" \
+  --output "$WDA_OUTPUT" \
+  --team "$DEVELOPMENT_TEAM" \
+  --udid "$DEVICE_UDID" \
+  --bundle-id "$WDA_BUNDLE_ID"
 ```
+
+After compilation the builder compares the name and compiled artwork of
+the outer app with the test bundle. A skipped Xcode icon step fails this
+check even when Xcode reports a successful build.
 
 When the signing Mac does not have the target phone connected, add `--generic-ios-destination`. This explicit opt-in uses the literal `generic/platform=iOS` destination for both the settings probe and `build-for-testing`, following [Appium's generic-device build route](https://github.com/appium/appium-xcuitest-driver/blob/master/docs/getting-started/provisioning-profile/generic-device-config.md). `--udid` remains required and validated as the intended device for subsequent profile/package verification; the generic build does not require that device to be connected. It does not enable provisioning updates, device registration, installation or launch. Without the flag, both commands still target the supplied UDID.
 
@@ -33,20 +51,27 @@ For renewal, reuse the exact retained signer and source route with its independe
 
 Rebuilding or re-signing with an existing profile does not extend its validity or the signing certificate's expiry. Extending validity requires a newly issued profile and, when the certificate expires, a newly issued certificate; independently verify the new assets, identity pins, device coverage, entitlements and signed output before a separately guarded installation. This does not authorize Apple account changes or provisioning updates.
 
-After the build, obtain the exact expected runner bundle ID and an independently trusted signing-certificate SHA-1 fingerprint. The verifier requires those pins; it does not infer them from the generated files:
+## Verify the signed product
+
+Set `WDA_RUNNER_ID` to the full installed ID including `.xctrunner` and any
+team suffix. Use an independently trusted signing certificate fingerprint
+for `CERTIFICATE_SHA1`. Obtain both values independently of the build output.
 
 ```sh
 python3 tools/wda/verify.py \
-  --output /absolute/private/wda-build \
-  --team ABCDE12345 \
-  --udid 00008120-00123456789A1234 \
-  --runner-id com.example.HandkiteRunner.xctrunner \
-  --certificate-sha1 0000000000000000000000000000000000000000
+  --output "$WDA_OUTPUT" \
+  --team "$DEVELOPMENT_TEAM" \
+  --udid "$DEVICE_UDID" \
+  --runner-id "$WDA_RUNNER_ID" \
+  --certificate-sha1 "$CERTIFICATE_SHA1"
 ```
 
 The verifier requires one runner app and one `.xctestrun`, checks the app identifier, verifies the app, test bundle, and nested signatures individually with `codesign`, compares the extracted leaf certificate, and checks the decoded development profile's team, target device, expiry, application ID, certificate, and signed entitlements. Signed claims may be a subset of the profile's allowances; a terminal `.*` allowance can expand to a nonempty qualified name. Other wildcard shapes and nested allowance values fail closed. It emits only SHA-256 hashes of the runner tree and `.xctestrun`. A decoded profile is a diagnostic view; [Apple TN3125](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles) notes that the DER profile is authoritative on modern iOS. Verification is a point-in-time filesystem check, not a held custody capability.
 
-Neither command installs a runner or proves Xcode account access, profile issuance, on-device signature acceptance, XCTest launch, WDA endpoint ownership, or Handkite input. The existing installed runner and PIN stop marker remain untouched. After independent review, install alongside the retained runner on the pinned test phone. Keep the old runner and protected configuration ready for rollback, then qualify the requested no-PIN action cohorts.
+Neither command installs a runner or proves Xcode account access, profile issuance, on-device signature acceptance, XCTest launch, WDA endpoint ownership, or Handkite input. The existing installed runner and PIN stop marker remain untouched. For a migration, keep the previous signed build and protected configuration
+available for rollback. Install only the verified WDA app on the selected
+test phone. Confirm its identifier matches `wda_runner_bundle_id` before
+starting the service. Start with a read-only status check.
 
 ## Fork-owned lock state
 

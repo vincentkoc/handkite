@@ -1,8 +1,8 @@
 # WebDriverAgent source pin
 
 Handkite builds its iOS XCTest runner from the public
-[Handkite WDA fork](https://github.com/vincentkoc/handkite-wda/tree/1262085ed9a13ef4e0d0e222cf0a918ecfe4b565/packages/webdriveragent),
-commit `1262085ed9a13ef4e0d0e222cf0a918ecfe4b565`, on
+[Handkite WDA fork](https://github.com/vincentkoc/handkite-wda/tree/b0f8e52a7b1ad27d152d0d7cb96acc9322af17be/packages/webdriveragent),
+commit `b0f8e52a7b1ad27d152d0d7cb96acc9322af17be`, on
 `handkite/appium-webdriveragent-17.0.6`. Its upstream base is Appium
 `appium-webdriveragent@17.0.6` in the
 [appium-ios monorepo](https://github.com/appium/appium-ios/tree/main/packages/webdriveragent).
@@ -15,7 +15,10 @@ the shared scheme SHA-256 is
 `73d246bbc783189cc0400a3f93a6f4174a86396d522f92c7c525598292f9daba`.
 These identify source inputs, not build or signature qualification.
 
-The fork contains the initial lock-state correction and runner product rename.
+The fork owns the initial lock-state correction, runner product name and
+Home Screen artwork. The generated iOS host displays **Handkite Runner**.
+The executable remains `HandkiteRunner-Runner` and the plug-in still embeds
+`WebDriverAgentLib.framework`.
 The builder makes no source changes: it supplies the owner's bundle ID through
 `HANDKITE_RUNNER_BUNDLE_ID` and writes `source-provenance.json`.
 See the fork's `packages/webdriveragent/HANDKITE.md` for patch ownership.

@@ -28,9 +28,9 @@ while its accessibility `value` or `selected` changes. The frame shortcut
 admits it; fresh scoped admission refuses it. The reproducible fixture and
 results are in [VALIDATION.md](VALIDATION.md).
 
-Pinned WDA's [element-ID click](https://github.com/vincentkoc/handkite-wda/blob/1262085ed9a13ef4e0d0e222cf0a918ecfe4b565/packages/webdriveragent/WebDriverAgentLib/Commands/FBElementCommands.m#L241-L253)
-resolves the [cached object](https://github.com/vincentkoc/handkite-wda/blob/1262085ed9a13ef4e0d0e222cf0a918ecfe4b565/packages/webdriveragent/WebDriverAgentLib/Routing/FBElementCache.m#L59-L87)
-with a [snapshot existence check](https://github.com/vincentkoc/handkite-wda/blob/1262085ed9a13ef4e0d0e222cf0a918ecfe4b565/packages/webdriveragent/WebDriverAgentLib/Categories/XCUIElement%2BFBUtilities.m#L90-L108),
+Pinned WDA's [element-ID click](https://github.com/vincentkoc/handkite-wda/blob/b0f8e52a7b1ad27d152d0d7cb96acc9322af17be/packages/webdriveragent/WebDriverAgentLib/Commands/FBElementCommands.m#L241-L253)
+resolves the [cached object](https://github.com/vincentkoc/handkite-wda/blob/b0f8e52a7b1ad27d152d0d7cb96acc9322af17be/packages/webdriveragent/WebDriverAgentLib/Routing/FBElementCache.m#L59-L87)
+with a [snapshot existence check](https://github.com/vincentkoc/handkite-wda/blob/b0f8e52a7b1ad27d152d0d7cb96acc9322af17be/packages/webdriveragent/WebDriverAgentLib/Categories/XCUIElement%2BFBUtilities.m#L90-L108),
 then taps that object. The request carries no expected old attributes. A
 still-live object whose semantics changed therefore need not produce a
 stale-element error. App/lock/owner checks and a two-second identical-frame
