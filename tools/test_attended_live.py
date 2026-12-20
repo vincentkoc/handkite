@@ -53,6 +53,9 @@ for i,cmd in enumerate([dict(type="tap",label="Edit"),dict(type="text",target_id
     v=read()
     assert v["revision"]==i+1 and "frame" not in v and v["backend"]=="attended"
     if i!=5:cmd["frame_id"]=read()["frame_id"]
+    if i==0:
+        import time
+        time.sleep(0.05)
     print(json.dumps(dict(cmd,revision=v["revision"],view_id=v["view_id"])),flush=True)
 assert read()["app"]=="app.two"
 print('{"type":"stop"}',flush=True)

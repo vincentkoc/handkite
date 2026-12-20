@@ -101,6 +101,11 @@ impl Plan {
     }
 }
 
+enum Capture {
+    Command(Value),
+    Image(String),
+}
+
 struct Agent {
     proc: Child,
     input: ChildStdin,
@@ -253,25 +258,37 @@ impl Agent {
                     } => {
                         let start = tokio::time::Instant::now();
                         let app = view["app"].as_str().ok_or_else(invalid)?;
-                        let jpeg = if session.attended.is_some() {
-                            super::attended::preview(phone,stream.level).await?
-                        } else {phone.transport.preview(&session.device, app, stream.level).await?};
-                        let bytes = jpeg.len();
-                        if let Some((changed, packet)) = stream.packet(jpeg, session.revision) {
-                            if self.prefetch && !prefetched && changed && session.remaining > 1 {
-                                superseded = Some(id);
-                                prefetched = true;
-                                break Step::Refresh;
+                        // Finish the serial RPC even when a proposal arrives during
+                        // capture. A frame the agent has never seen cannot supersede
+                        // the last published frame. Runner rechecks the bound view.
+                        let event = if session.attended.is_some() {
+                            let capture = super::attended::preview(phone,stream.level);
+                            tokio::pin!(capture);
+                            tokio::select! {
+                                biased;
+                                reply = proposal(&mut self.output, &mut self.partial) => {
+                                    capture.await?;
+                                    Capture::Command(reply?)
+                                }
+                                image = &mut capture => Capture::Image(image?),
                             }
-                            send(&mut self.input, &packet).await?;
+                        } else { Capture::Image(phone.transport.preview(&session.device, app, stream.level).await?) };
+                        match event {
+                            Capture::Command(command) => command,
+                            Capture::Image(image) => {
+                                let bytes = image.len();
+                                if let Some((changed, packet)) = stream.packet(image, session.revision) {
+                                    if self.prefetch && !prefetched && changed && session.remaining > 1 {
+                                        superseded = Some(id);
+                                        prefetched = true;
+                                        break Step::Refresh;
+                                    }
+                                    send(&mut self.input, &packet).await?;
+                                }
+                                stream.pace(start, bytes);
+                                continue;
+                            }
                         }
-                        stream.pace(start, bytes);
-                        // If capture consumed the whole interval, let the agent
-                        // answer before an encoder change replaces its frame.
-                        if session.attended.is_some() {
-                            stream.due = stream.due.max(tokio::time::Instant::now() + Duration::from_millis(25));
-                        }
-                        continue;
                     }
                     packet = frame(&mut self.video, session.revision) => {
                         let (changed, packet) = packet?;
