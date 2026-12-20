@@ -47,6 +47,10 @@ fn entries_use_the_effective_account_and_explicit_capabilities_without_file_writ
             "observation,navigation",
             Capabilities::ObservationAndNavigation,
         ),
+        (
+            "observation,navigation,interaction",
+            Capabilities::ObservationNavigationInteraction,
+        ),
     ] {
         for input in [key.clone(), format!("{key}\n")] {
             let output = invoke(&["--capabilities".into(), value.into()], input.as_bytes());
@@ -82,7 +86,7 @@ fn invalid_arguments_never_echo_input_or_argument_values() {
         assert!(output.stdout.is_empty());
         assert!(
             output.stderr == b"handkite-ssh-key: invalid capabilities\n"
-                || output.stderr == b"handkite-ssh-key: usage: handkite-ssh-key --capabilities observation|navigation|observation,navigation < bare-public-key\n"
+                || output.stderr == b"handkite-ssh-key: usage: handkite-ssh-key --capabilities observation|navigation|observation,navigation|observation,navigation,interaction < bare-public-key\n"
         );
     }
 }
