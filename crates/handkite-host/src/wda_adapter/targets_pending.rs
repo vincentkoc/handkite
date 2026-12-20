@@ -41,9 +41,6 @@ enum Stage {
         rows: usize,
         idle: Option<Idle>,
     },
-    /// A spawned worker; fixtures model worker failures with it.
-    #[cfg_attr(not(test), allow(dead_code))]
-    Running(tokio::task::JoinHandle<Verdict>),
 }
 
 struct Idle {
@@ -254,12 +251,6 @@ impl WdaAdapter {
     /// `None` means a worker failed and admission is poisoned.
     fn resolve(&self, stage: Stage, run: bool) -> Option<Verdict> {
         match stage {
-            Stage::Running(task) => self
-                .runtime
-                .as_ref()
-                .expect("adapter runtime")
-                .block_on(task)
-                .ok(),
             Stage::Deferred(input) => match (run, self.effect_wda()) {
                 (true, Ok(wda)) => self.spawn_and_wait(full(wda, *input)),
                 _ => Some(Verdict::Unconfirmed),
@@ -336,7 +327,6 @@ impl WdaAdapter {
         };
         if !wait {
             let ready = match &pending.stage {
-                Stage::Running(task) => task.is_finished(),
                 Stage::Absent {
                     idle: Some(idle), ..
                 } => idle.task.is_finished() && idle.claim.load(Ordering::SeqCst) == CLAIMED,
@@ -384,7 +374,7 @@ impl WdaAdapter {
     }
 
     /// Before an incremental capture: the acted input whose sample this capture
-    /// may carry. Running or claimed proof is drained first.
+    /// may carry. A claimed worker is drained first.
     pub(in crate::wda_adapter) fn pending_for_delta(
         &mut self,
         key: &cache::Key,
@@ -392,7 +382,7 @@ impl WdaAdapter {
         let Some(pending) = self.pending_effect.as_mut() else {
             return Ok(None);
         };
-        if &pending.key != key || matches!(pending.stage, Stage::Running(_)) {
+        if &pending.key != key {
             return self.finish_pending_effect(true).map(|_| None);
         }
         if let Stage::Absent { idle, .. } = &mut pending.stage
@@ -404,12 +394,9 @@ impl WdaAdapter {
                 .report(pending.key, pending.token, verdict)
                 .map(|_| None);
         }
-        Ok(
-            match &self.pending_effect.as_ref().expect("checked pending").stage {
-                Stage::Deferred(input) | Stage::Absent { input, .. } => Some((**input).clone()),
-                Stage::Running(_) => None,
-            },
-        )
+        let pending = self.pending_effect.as_ref().expect("checked pending");
+        let (Stage::Deferred(input) | Stage::Absent { input, .. }) = &pending.stage;
+        Ok(Some((**input).clone()))
     }
 
     /// Record the effect carried by one successful, Unlocked incremental capture.
@@ -426,10 +413,6 @@ impl WdaAdapter {
         let (input, rows) = match pending.stage {
             Stage::Deferred(input) => (input, inserted),
             Stage::Absent { input, rows, .. } => (input, rows.saturating_add(inserted)),
-            stage @ Stage::Running(_) => {
-                let verdict = self.resolve(stage, true);
-                return self.report(pending.key, pending.token, verdict);
-            }
         };
         let verdict = match outcome {
             fast::Outcome::Changed => {
@@ -477,28 +460,32 @@ mod tests {
         let task = adapter.runtime.as_ref().unwrap().spawn(async move {
             tokio::time::sleep(Duration::from_millis(10)).await;
             completed.store(true, Ordering::SeqCst);
-            outcome
+            Some(outcome)
         });
-        let key = cache::Key {
-            device: HardwareId::new("fixture").unwrap(),
-            session: "session".into(),
-            runner: task.id(),
-        };
-        adapter.effect_reports.push(TargetEffectReport {
-            update: TargetEffect {
-                token: 1,
-                target_id: "t_0123456789abcdef0123456789abcdef".into(),
-                effect: ObservedEffect::Pending,
-                region: [0., 0., 1., 1.],
+        install_idle(
+            adapter,
+            Idle {
+                claim: Arc::new(AtomicU8::new(CLAIMED)),
+                task,
             },
-            proof: None,
-            completed_unix_ms: 0,
-        });
-        adapter.pending_effect = Some(PendingEffect {
-            key,
-            token: 1,
-            stage: Stage::Running(task),
-        });
+        );
+    }
+
+    #[test]
+    fn matching_delta_drains_claimed_worker_before_reusing_input() {
+        let mut adapter = WdaAdapter::new(HardwareId::new("fixture").unwrap()).unwrap();
+        let completed = Arc::new(AtomicBool::new(false));
+        pending(&mut adapter, Verdict::RestorationFailed, completed.clone());
+        let key = adapter.pending_effect.as_ref().unwrap().key.clone();
+        assert!(adapter.pending_for_delta(&key).is_err());
+        assert!(completed.load(Ordering::SeqCst));
+        assert!(adapter.text_response_poisoned);
+        assert!(adapter.pending_effect.is_none());
+        assert_eq!(adapter.effect_reports.len(), 1);
+        assert_eq!(
+            adapter.effect_reports[0].update.effect,
+            ObservedEffect::Unconfirmed
+        );
     }
 
     #[test]
@@ -633,10 +620,13 @@ mod tests {
             Verdict::Unconfirmed,
             Arc::new(AtomicBool::new(false)),
         );
-        let Stage::Running(task) = &adapter.pending_effect.as_ref().unwrap().stage else {
+        let Stage::Absent {
+            idle: Some(idle), ..
+        } = &adapter.pending_effect.as_ref().unwrap().stage
+        else {
             unreachable!()
         };
-        task.abort();
+        idle.task.abort();
         assert!(adapter.finish_pending_effect(true).is_err());
         assert!(adapter.text_response_poisoned);
         assert_eq!(
@@ -682,8 +672,6 @@ mod tests {
     }
 
     fn absent(adapter: &mut WdaAdapter, verdict: Verdict, delay: Duration) -> Arc<AtomicU8> {
-        let task_id = adapter.runtime.as_ref().unwrap().spawn(async {}).id();
-        let input = fast::tests::input(task_id);
         let claim = Arc::new(AtomicU8::new(WAITING));
         let worker = claim.clone();
         let task = adapter.runtime.as_ref().unwrap().spawn(async move {
@@ -693,6 +681,18 @@ mod tests {
                 .ok()?;
             Some(verdict)
         });
+        install_idle(
+            adapter,
+            Idle {
+                claim: claim.clone(),
+                task,
+            },
+        );
+        claim
+    }
+
+    fn install_idle(adapter: &mut WdaAdapter, idle: Idle) {
+        let input = fast::tests::input(idle.task.id());
         adapter.effect_reports.push(TargetEffectReport {
             update: TargetEffect {
                 token: 1,
@@ -709,13 +709,9 @@ mod tests {
             stage: Stage::Absent {
                 input: Box::new(input),
                 rows: 1,
-                idle: Some(Idle {
-                    claim: claim.clone(),
-                    task,
-                }),
+                idle: Some(idle),
             },
         });
-        claim
     }
 
     #[test]
