@@ -1,4 +1,4 @@
-use super::{response, session::Session, tool_error};
+use super::{Tool, response, session::Session, tool_error};
 use crate::wire::Reply;
 use handkite_core::{
     controller::ElementAction,
@@ -89,7 +89,7 @@ pub(super) fn schema(text: bool) -> Value {
 impl Session {
     pub(super) fn act_element<F>(
         &mut self,
-        text: bool,
+        tool: Tool,
         args: Value,
         device: &DeviceKey,
         exchange: &mut F,
@@ -100,7 +100,8 @@ impl Session {
         let Some(lease) = self.lease else {
             return tool_error("explicit control acquisition required");
         };
-        let Ok((revision, action, image)) = parse(text, &args.to_string()) else {
+        let Ok((revision, action, image)) = parse(tool == Tool::TextElement, &args.to_string())
+        else {
             return tool_error("invalid native target arguments");
         };
         let kind = action.kind();
@@ -122,6 +123,19 @@ impl Session {
                     .as_ref()
                     .is_none_or(|image| &image.device == device) =>
             {
+                if tool == Tool::Step
+                    && receipt.accepted == Some(true)
+                    && effect == handkite_core::protocol::ObservedEffect::Pending
+                {
+                    return super::step::Pending {
+                        revision,
+                        image,
+                        target: acted_target,
+                        receipt,
+                        updates: effect_updates,
+                    }
+                    .read(self, device, exchange);
+                }
                 let mut result = response::text_result(
                     json!({"receipt":receipt,"effect":effect,"effect_updates":effect_updates,"revision":next.as_ref().map(|next|next.revision),"target_only":true,"targets":targets,
                         "target_delta":{"scope":"acted_element","base_revision":revision,"provisional":effect == handkite_core::protocol::ObservedEffect::Pending,"consumed":[acted_target],"removed":[],"added":[]}}),
@@ -261,7 +275,11 @@ mod tests {
         let mut reply = Some(reply);
         let mut calls = 0;
         let result = session.act_element(
-            text,
+            if text {
+                Tool::TextElement
+            } else {
+                Tool::TapElement
+            },
             args,
             &DeviceKey::new("fixture").unwrap(),
             &mut |bytes| {
@@ -496,7 +514,7 @@ mod tests {
             Ok(serde_json::to_vec(&Reply::error("InvalidLease")).unwrap())
         };
         let result = session.act_element(
-            false,
+            Tool::TapElement,
             json!({"expected_revision":7,"target_id":"t_0123456789abcdef0123456789abcdef"}),
             &device,
             &mut exchange,
@@ -694,7 +712,7 @@ mod dispatcher_integration {
             .unwrap())
         };
         let result = session.act_element(
-            true,
+            Tool::TextElement,
             json!({"expected_revision":7,"target_id":action.target_id(),"value":"hello"}),
             &DeviceKey::new("phone").unwrap(),
             &mut exchange,

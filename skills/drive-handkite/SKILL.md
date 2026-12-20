@@ -30,6 +30,13 @@ do not issue an extra observe when that response is sufficient.
 
 ## Real-time loop (runbook)
 
+When the interaction catalog includes `handkite_step`, use it to combine
+steps 2 and 3 below. Pass the same target ID and expected revision, or call
+`phone.step(target_id)`. Apply any returned target delta once. Check the
+receipt, effect, actionable revision and intended outcome independently.
+Stop on an unresolved effect or missing readback. Never repeat the input.
+Use the separate calls below when you need the provisional result.
+
 1. `handkite_acquire_control`, then `handkite_observe {"targets":true,
    "tree_format":"elements","image":"omit"}` once for the full inventory.
 2. Pick one `target_id` and call `handkite_tap_element` with the target revision.

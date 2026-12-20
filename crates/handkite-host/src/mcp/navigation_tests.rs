@@ -293,6 +293,7 @@ fn capability_catalog_and_dispatch_are_separate_guards() {
     ];
     let interaction = [
         "handkite_tap_alert",
+        "handkite_step",
         "handkite_tap_element",
         "handkite_text_element",
         "handkite_tap",

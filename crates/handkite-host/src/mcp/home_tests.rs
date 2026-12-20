@@ -73,6 +73,7 @@ fn every_other_tool_clears_home_hint_even_when_it_refuses() {
         "handkite_launch_clock",
         "handkite_launch_app",
         "handkite_tap",
+        "handkite_step",
         "handkite_tap_element",
         "handkite_text_element",
         "handkite_click_button",

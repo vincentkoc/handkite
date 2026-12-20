@@ -58,6 +58,10 @@ Start with `handkite_status` and `{}`. To read text without returning an
 image, call `handkite_observe` with `{"tree_format":"outline","image":"omit"}`.
 See [MCP options](docs/mcp.md) and the [agent guide](skills/drive-handkite/SKILL.md).
 
+[Handkite Live](LIVE.md) keeps a local agent connected across a bounded
+batch of tasks. Runner supplies read-only app views. Explicit WDA sessions
+also support target steps, exact-label paths and optional USB video.
+
 ## Existing WDA installations
 
 The [WDA compatibility setup](docs/service.md#use-wda-explicitly) remains

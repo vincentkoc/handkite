@@ -23,6 +23,7 @@ pub(super) enum Tool {
     Clock,
     Tap,
     TapElement,
+    Step,
     TextElement,
     ClickButton,
     DoubleTap,
@@ -44,6 +45,7 @@ impl Tool {
             "handkite_release_control" => Some(Self::Release),
             "handkite_home" => Some(Self::Home),
             "handkite_launch_clock" => Some(Self::Clock),
+            "handkite_step" => Some(Self::Step),
             "handkite_tap_element" => Some(Self::TapElement),
             "handkite_text_element" => Some(Self::TextElement),
             "handkite_tap" => Some(Self::Tap),
@@ -64,6 +66,7 @@ impl Tool {
         }
         match self {
             Self::TapAlert
+            | Self::Step
             | Self::TapElement
             | Self::TextElement
             | Self::Tap
@@ -143,6 +146,10 @@ pub(super) fn catalog(capabilities: Capabilities) -> Value {
             "Launch the fixed Clock app once using an expected observation revision. Returns delivery, observed effect, and the captured screen when observation is authorized.",
         ),
         (
+            "handkite_step",
+            "Tap one native target once. For a pending acknowledgement, also read the next target observation. Check effect and target_actionable separately. Never replay an uncertain tap.",
+        ),
+        (
             "handkite_tap_element",
             "Click one opaque native target once. Owned native taps return an image and pending effect; read the correlated effect_updates on the next observation. Pending never permits replay. No coordinate fallback.",
         ),
@@ -190,7 +197,7 @@ pub(super) fn catalog(capabilities: Capabilities) -> Value {
             tool.allowed(capabilities).then(|| {
                 let mut schema = if matches!(tool, Tool::ObserveAlert | Tool::TapAlert) {
                     super::alert_tools::schema(tool)
-                } else if matches!(tool, Tool::TapElement | Tool::TextElement) {
+                } else if matches!(tool, Tool::Step | Tool::TapElement | Tool::TextElement) {
                     super::target_tools::schema(tool == Tool::TextElement)
                 } else if tool.is_action() {
                     super::interaction::schema(tool)

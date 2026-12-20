@@ -15,6 +15,7 @@ mod outline;
 mod presentation;
 mod response;
 mod session;
+mod step;
 mod target_tools;
 pub use catalog::Capabilities;
 use catalog::Tool;
@@ -182,6 +183,19 @@ fn encode_response(mut response: Value) -> io::Result<(Vec<u8>, bool)> {
         return Ok((bytes, true));
     }
     let result = &mut response["result"];
+    let payload = &result["structuredContent"];
+    if payload["receipt"]["action_kind"] == "tap_element" && payload.get("readback").is_some() {
+        // A step can contain a complete target inventory in the first text item.
+        let summary = json!({"code":"ResponseTooLarge", "receipt":payload["receipt"],
+            "effect":payload["effect"], "target_actionable":false, "readback":"unavailable"});
+        *result = response::text_result(summary.clone());
+        result["structuredContent"] = summary;
+        result["isError"] = json!(true);
+        return Ok((
+            serde_json::to_vec(&response).map_err(io::Error::other)?,
+            false,
+        ));
+    }
     if let Some(content) = result["content"].as_array_mut().filter(|items| {
         items.len() >= 2
             && items.first().is_some_and(|item| {
@@ -252,17 +266,12 @@ where
             }
             if matches!(tool, Tool::ObserveAlert | Tool::TapAlert) {
                 alert_tools::call(tool, params.arguments, device, session, exchange)
-            } else if matches!(tool, Tool::TapElement | Tool::TextElement) {
+            } else if matches!(tool, Tool::Step | Tool::TapElement | Tool::TextElement) {
                 // Gap and rate cap only: native target geometry stays daemon-owned.
                 if session.lease.is_some() {
                     session.pacing.begin(None);
                 }
-                session.act_element(
-                    tool == Tool::TextElement,
-                    params.arguments,
-                    device,
-                    exchange,
-                )
+                session.act_element(tool, params.arguments, device, exchange)
             } else if tool.is_action() {
                 let mut arguments = params.arguments;
                 let Ok(pacing) = crate::pacing::Override::take(&mut arguments) else {
@@ -378,7 +387,7 @@ fn valid_tool_frame(bytes: &[u8]) -> bool {
         Some(tool @ (Tool::ObserveAlert | Tool::TapAlert)) => {
             alert_tools::valid_raw(tool, arguments)
         }
-        Some(Tool::TapElement) => target_tools::valid_raw(false, arguments),
+        Some(Tool::TapElement | Tool::Step) => target_tools::valid_raw(false, arguments),
         Some(Tool::TextElement) => target_tools::valid_raw(true, arguments),
         Some(tool) if tool.is_action() => interaction::valid_raw(tool, arguments),
         Some(Tool::Observe) => {
@@ -849,6 +858,10 @@ mod tests {
         push("handkite_observe", json!({"tree_format":"elements"}));
         push("handkite_observe_alert", json!({}));
         push("handkite_acquire_control", json!({}));
+        push(
+            "handkite_step",
+            json!({"expected_revision":7,"target_id":"t_0123456789abcdef0123456789abcdef"}),
+        );
         push("handkite_home", json!({"expected_revision":1}));
         data.push_str("{\"jsonrpc\":\"2.0\",\"method\":\"tools/list\",\"id\":2}\n");
         let mut output = Vec::new();
@@ -885,7 +898,7 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(replies.len(), 9);
+        assert_eq!(replies.len(), 10);
         for reply in &replies[..3] {
             let payload: Value =
                 serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap())
@@ -894,8 +907,8 @@ mod tests {
             assert_eq!(payload["allowed_actions"], json!([]));
             assert_eq!(payload["revision_scope"], "read_only");
         }
-        assert!(replies[3..8].iter().all(|r| r["error"]["code"] == -32602));
-        let tools = replies[8]["result"]["tools"].as_array().unwrap();
+        assert!(replies[3..9].iter().all(|r| r["error"]["code"] == -32602));
+        let tools = replies[9]["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 2);
         assert_eq!(tools[0]["name"], "handkite_status");
         assert_eq!(tools[1]["name"], "handkite_observe");
