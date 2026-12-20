@@ -49,8 +49,11 @@ async def child(argv, *, agent=False):
 
 async def drive(live, view, agent, preview, goal, group, *, more, prefetch):
     async def send(event):
-        agent.stdin.write(json.dumps(event, separators=(",", ":"), allow_nan=False).encode() + b"\n")
-        await asyncio.wait_for(agent.stdin.drain(), 2)
+        try:
+            agent.stdin.write(json.dumps(event, separators=(",", ":"), allow_nan=False).encode() + b"\n")
+            await asyncio.wait_for(agent.stdin.drain(), 2)
+        except ConnectionError:
+            raise DriverError("agent_disconnected") from None
 
     async def present(view):
         # A new, unguessable ID prevents pipelining taps against future revisions.

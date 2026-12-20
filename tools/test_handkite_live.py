@@ -162,6 +162,14 @@ send({"type":"stop"})
             )
             self.assertEqual(len(live.phone.calls), 4)
 
+    async def test_agent_disconnect_while_flushing_a_view_stops_the_session(self):
+        async def disconnected():
+            raise ConnectionResetError()
+
+        agent = SimpleNamespace(stdin=SimpleNamespace(write=lambda data: None, drain=disconnected))
+        with self.assertRaisesRegex(DriverError, "agent_disconnected"):
+            await drive(None, None, agent, None, None, None, more=False, prefetch=False)
+
     async def test_prequeued_tap_and_lost_agent_stop_without_replay(self):
         for end in ("send(cmd)", "sys.exit(1)"):
             live = controlled(view(), view(8, effect="changed"))
