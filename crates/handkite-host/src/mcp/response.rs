@@ -20,9 +20,44 @@ where
     serde_json::from_slice(&bytes).map_err(|_| ())
 }
 
+pub(super) fn read_only(payload: &mut Value) {
+    payload["backend"] = json!("native");
+    payload["revision_scope"] = json!("read_only");
+    payload["allowed_actions"] = json!([]);
+}
+
+pub(super) fn native_read(reply: &Reply) -> bool {
+    use crate::host_config::Backend;
+    use handkite_core::protocol::LockState;
+    let (source, state) = match reply {
+        Reply::Status { status } => (status.backend, &status.state),
+        Reply::Observed { observation }
+        | Reply::ObservedOutline {
+            observation,
+            navigation_only: false,
+        } if observation.effect_updates.is_empty()
+            && observation.state.foreground_app.is_some() =>
+        {
+            (observation.backend, &observation.state)
+        }
+        Reply::ObservedImage { observation } => {
+            return observation.backend == Some(Backend::Native)
+                && observation.effect_updates.is_empty();
+        }
+        _ => return false,
+    };
+    source == Some(Backend::Native)
+        && !state.wda_ready
+        && state.lock == LockState::Uncertain
+        && state.foreground_app.as_deref() != Some("com.apple.springboard")
+}
+
 pub(super) fn metadata(observation: &WireObservation) -> Value {
     let mut metadata = json!({"device": observation.device, "revision": observation.revision,
         "window": observation.window, "state": observation.state});
+    if observation.backend == Some(crate::host_config::Backend::Native) {
+        read_only(&mut metadata);
+    }
     if !observation.effect_updates.is_empty() {
         metadata["effect_updates"] = json!(observation.effect_updates);
     }
@@ -31,6 +66,9 @@ pub(super) fn metadata(observation: &WireObservation) -> Value {
 
 pub(super) fn image_metadata(observation: &WireImageObservation) -> Value {
     let mut metadata = json!({"device":observation.device,"window":observation.window});
+    if observation.backend == Some(crate::host_config::Backend::Native) {
+        read_only(&mut metadata);
+    }
     if !observation.effect_updates.is_empty() {
         metadata["effect_updates"] = json!(observation.effect_updates);
     }
@@ -38,8 +76,11 @@ pub(super) fn image_metadata(observation: &WireImageObservation) -> Value {
 }
 
 pub(super) fn image_content(observation: WireImageObservation) -> Vec<Value> {
-    let payload = json!({"metadata":image_metadata(&observation),"capture_kind":"image_only",
+    let mut payload = json!({"metadata":image_metadata(&observation),"capture_kind":"image_only",
         "tree":{"included":false,"reason":"not_captured"}});
+    if observation.backend == Some(crate::host_config::Backend::Native) {
+        payload["tree"]["reason"] = json!("omitted");
+    }
     finish_observation_content(
         payload,
         observation.screenshot_format,
@@ -75,6 +116,13 @@ pub(super) fn with_service_code(mut result: Value, code: &str) -> Value {
     if matches!(
         code,
         "Busy"
+            | "BackendMismatch"
+            | "NativeSessionLost"
+            | "NativeReplyInvalid"
+            | "NativeAppNotForeground"
+            | "NativeObservationUnavailable"
+            | "NativeReadOnly"
+            | "NativeRunnerUpdateRequired"
             | "Randomness"
             | "DeviceMismatch"
             | "StaleObservation"
@@ -138,6 +186,9 @@ pub(super) fn finish_observation_content(
     image: String,
     include_image: bool,
 ) -> Vec<Value> {
+    if payload["metadata"]["backend"] == "native" {
+        read_only(&mut payload);
+    }
     if !include_image && payload.get("image").is_none() {
         payload["image"] = json!({"included":false,"reason":"requested"});
     }

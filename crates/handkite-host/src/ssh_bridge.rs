@@ -23,7 +23,7 @@ pub fn render(
     let executable = layout.current_release_mcp_executable();
     let path = command_path(&executable)?;
     let capabilities = match capabilities {
-        Capabilities::Observation => "observation",
+        Capabilities::Observation | Capabilities::NativeObservation => "observation",
         Capabilities::Navigation => "navigation",
         Capabilities::ObservationAndNavigation => "observation,navigation",
         Capabilities::ObservationNavigationInteraction => "observation,navigation,interaction",

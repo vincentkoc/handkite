@@ -1,6 +1,7 @@
 # Build and verify an iOS WDA runner
 
-The public Handkite host speaks WebDriverAgent (WDA). Build the
+Use this guide only for [explicit WebDriverAgent compatibility](../../docs/service.md#use-wda-explicitly).
+The default Handkite service uses the native Runner. For WDA, build the
 [pinned fork](SOURCE.md) and install **one** development-signed app,
 `HandkiteRunner-Runner.app`. iOS displays **Handkite Runner**. It contains
 the WDA test plug-in. You do not need a fixture app or a second runner.

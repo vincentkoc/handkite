@@ -19,7 +19,7 @@ class Session:
 
     def __init__(self, command=None, timeout=45):
         self.command = command or [str(pathlib.Path.home() / "Library/Application Support/Handkite/releases/current/handkite-mcp"),
-                                   "--service", "--capabilities", "observation,navigation,interaction"]
+                                   "--service"]
         self.timeout = timeout
         self.process = None
         self.buffer = b""
@@ -140,7 +140,7 @@ class Session:
                 args["expected_revision"] = self.revision
         if (action and not target_action) or tool == "handkite_observe":
             if not args or action and "response" not in args:
-                options = {"tree_format": "elements", "image": "omit"}
+                options = {"tree_format": "elements" if self.control else "outline", "image": "omit"}
                 if self.revision is not None:
                     options["since_revision"] = self.revision
                 if action:
@@ -186,6 +186,9 @@ class Session:
                         self._target_update(payload, revision)
                 elif action or tool == "handkite_observe":
                     self.revision = None
+                if payload.get("revision_scope") == "read_only" or (isinstance(meta, dict) and meta.get("revision_scope") == "read_only"):
+                    self.control = False
+                    self.revision, self.target_revision, self.targets = None, None, []
                 if payload.get("revision_scope") == "navigation" or (isinstance(meta, dict) and meta.get("revision_scope") == "navigation"):
                     self.target_revision, self.targets = None, []
                 if action and not target_action or tool in {"handkite_acquire_control", "handkite_release_control"}:
@@ -303,7 +306,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timeout", type=float, default=45)
     parser.add_argument("command", nargs=argparse.REMAINDER,
-                        help="optional -- handkite-mcp --service --capabilities observation,navigation,interaction")
+                        help="optional MCP command, defaults to handkite-mcp --service with observation only")
     options = parser.parse_args()
     if not 0 < options.timeout <= 240:
         parser.error("timeout must be between 0 and 240 seconds")

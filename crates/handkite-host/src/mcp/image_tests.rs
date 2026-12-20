@@ -22,7 +22,7 @@ fn explicit_image_capture_has_no_tree_state_or_revision() {
         json!({"capture":"image_only","tree_format":"omit"}),
     );
     let mut output = Vec::new();
-    serve(
+    serve_wda(
         Cursor::new(format!("{input}\n")),
         &mut output,
         &DeviceKey::new("phone").unwrap(),
@@ -217,7 +217,7 @@ fn incompatible_image_options_refuse_before_exchange() {
     ] {
         let mut output = Vec::new();
         let input = request("handkite_observe", arguments);
-        serve(
+        serve_wda(
             Cursor::new(format!("{input}\n")),
             &mut output,
             &DeviceKey::new("phone").unwrap(),

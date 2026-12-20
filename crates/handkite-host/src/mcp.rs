@@ -46,7 +46,7 @@ where
     W: Write,
     F: FnMut(&[u8]) -> io::Result<Vec<u8>>,
 {
-    serve_with_capabilities(input, output, device, Capabilities::Observation, exchange)
+    serve_with_capabilities(input, output, device, Capabilities::default(), exchange)
 }
 
 pub fn serve_with_capabilities<R, W, F>(
@@ -86,6 +86,17 @@ where
     F: FnMut(&[u8]) -> io::Result<Vec<u8>>,
 {
     let mut session = Session::with_pacing(pacing);
+    let native = matches!(capabilities, Capabilities::NativeObservation);
+    session.native = native;
+    // Every transport, including callers of the library API, uses the same
+    // backend-specific read envelope. An old WDA daemon rejects this method.
+    let mut exchange = |request: &[u8]| {
+        if native {
+            exchange(&crate::local_client::native_request(request)?)
+        } else {
+            exchange(request)
+        }
+    };
     let result = serve_loop(
         &mut input,
         &mut output,
@@ -272,6 +283,16 @@ where
                 )
             } else {
                 let options = if tool == Tool::Observe {
+                    if matches!(capabilities, Capabilities::NativeObservation)
+                        && (params.arguments.get("targets").is_some()
+                            || params.arguments["tree_format"] == "elements")
+                    {
+                        return Some(error(
+                            id,
+                            -32602,
+                            "Handkite Runner supports full, compact, outline or omitted trees without targets",
+                        ));
+                    }
                     if !params.arguments.is_object() {
                         return Some(error(id, -32602, "invalid observation arguments"));
                     }
@@ -435,7 +456,25 @@ where
     {
         request["since_revision"] = json!(revision);
     }
-    let observation = match exchange_reply(request, exchange) {
+    let reply = exchange_reply(request, exchange);
+    if session.native {
+        match &reply {
+            Ok(Reply::Error { code, .. }) => {
+                return response::with_service_code(
+                    tool_error("Handkite Runner read refused"),
+                    code,
+                );
+            }
+            Ok(read) if !response::native_read(read) => {
+                return response::with_service_code(
+                    tool_error("Handkite Runner response required"),
+                    "BackendMismatch",
+                );
+            }
+            _ => {}
+        }
+    }
+    let observation = match reply {
         Ok(Reply::ObservedTargets {
             observation,
             targets,
@@ -462,8 +501,12 @@ where
             }
             session.home_observe_hint = is_unlocked_home(&status.state);
             let mut payload = json!(status);
-            payload["revision_scope"] = json!("navigation");
-            payload["allowed_actions"] = json!(["home", "launch_app"]);
+            if status.backend == Some(crate::host_config::Backend::Native) {
+                response::read_only(&mut payload);
+            } else {
+                payload["revision_scope"] = json!("navigation");
+                payload["allowed_actions"] = json!(["home", "launch_app"]);
+            }
             return response::text_result(payload);
         }
         Ok(Reply::ObservedOutline {
@@ -749,6 +792,16 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 }
 
 #[cfg(test)]
+fn serve_wda<R, W, F>(input: R, output: W, device: &DeviceKey, exchange: F) -> io::Result<()>
+where
+    R: BufRead,
+    W: Write,
+    F: FnMut(&[u8]) -> io::Result<Vec<u8>>,
+{
+    serve_with_capabilities(input, output, device, Capabilities::Observation, exchange)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Cursor;
@@ -756,7 +809,7 @@ mod tests {
     fn run(input: &str, response: &str) -> Vec<Value> {
         let mut output = Vec::new();
         let device = DeviceKey::new("phone").unwrap();
-        serve(
+        serve_wda(
             Cursor::new(input.as_bytes()),
             &mut output,
             &device,
@@ -780,7 +833,128 @@ mod tests {
     }
 
     #[test]
-    fn handshake_and_catalog_are_read_only() {
+    fn native_tools_are_read_only_and_never_promise_actions() {
+        let mut data = String::new();
+        let mut push = |name: &str, arguments: Value| {
+            data.push_str(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}).to_string());
+            data.push('\n');
+        };
+        push("handkite_status", json!({}));
+        push("handkite_observe", json!({}));
+        push(
+            "handkite_observe",
+            json!({"capture":"image_only","tree_format":"omit"}),
+        );
+        push("handkite_observe", json!({"targets":true}));
+        push("handkite_observe", json!({"tree_format":"elements"}));
+        push("handkite_observe_alert", json!({}));
+        push("handkite_acquire_control", json!({}));
+        push("handkite_home", json!({"expected_revision":1}));
+        data.push_str("{\"jsonrpc\":\"2.0\",\"method\":\"tools/list\",\"id\":2}\n");
+        let mut output = Vec::new();
+        let mut calls = 0;
+        serve(
+            Cursor::new(data.as_bytes()),
+            &mut output,
+            &DeviceKey::new("phone").unwrap(),
+            |bytes| {
+                calls += 1;
+                let request: Value = serde_json::from_slice(bytes).unwrap();
+                assert_eq!(request["method"], "native_read");
+                assert_eq!(request["device"], "phone");
+                let body = json!({
+                    "backend":"native","device":"phone","revision":7,
+                    "state":{"lock":"uncertain","wda_ready":false,"foreground_app":"org.example.Test"},
+                    "window":{"started_unix_ms":1,"finished_unix_ms":2},
+                    "accessibility_tree":"<XCUIElementTypeApplication/>",
+                    "screenshot_format":"png","screenshot_base64":"AQID"
+                });
+                let reply = match request["kind"].as_str().unwrap() {
+                    "status" => json!({"type":"status","status":body}),
+                    "observe" => json!({"type":"observed","observation":body}),
+                    "observe_image" => json!({"type":"observed_image","observation":body}),
+                    _ => panic!("unexpected request"),
+                };
+                Ok(serde_json::to_vec(&reply).unwrap())
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, 3);
+        let replies: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 9);
+        for reply in &replies[..3] {
+            let payload: Value =
+                serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap())
+                    .unwrap();
+            assert_eq!(payload["backend"], "native");
+            assert_eq!(payload["allowed_actions"], json!([]));
+            assert_eq!(payload["revision_scope"], "read_only");
+        }
+        assert!(replies[3..8].iter().all(|r| r["error"]["code"] == -32602));
+        let tools = replies[8]["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0]["name"], "handkite_status");
+        assert_eq!(tools[1]["name"], "handkite_observe");
+        assert!(
+            tools[1]["inputSchema"]["properties"]
+                .get("targets")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn stale_service_never_supplies_a_native_read_or_triggers_navigation_fallback() {
+        let input = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call",
+            "params":{"name":"handkite_observe","arguments":{}}});
+        let observed = json!({
+            "type":"observed","observation":{
+                "device":"phone","revision":3,
+                "window":{"started_unix_ms":1,"finished_unix_ms":2},
+                "state":{"lock":"unlocked","wda_ready":true,"foreground_app":"org.example.Test"},
+                "accessibility_tree":"private-text","screenshot_format":"png","screenshot_base64":"AQID"
+            }
+        });
+        let mut mislabeled = observed.clone();
+        mislabeled["observation"]["backend"] = json!("native");
+        for reply in [
+            observed,
+            mislabeled,
+            json!({"type":"error","code":"AdapterCaptureHome"}),
+            json!({"type":"error","code":"AdapterCaptureImageDrift"}),
+            json!({"type":"error","code":"NativeAppNotForeground"}),
+        ] {
+            let mut output = Vec::new();
+            let mut calls = 0;
+            serve(
+                Cursor::new(format!("{input}\n")),
+                &mut output,
+                &DeviceKey::new("phone").unwrap(),
+                |request| {
+                    calls += 1;
+                    let request: Value = serde_json::from_slice(request).unwrap();
+                    assert_eq!(request["method"], "native_read");
+                    Ok(serde_json::to_vec(&reply).unwrap())
+                },
+            )
+            .unwrap();
+            let result = serde_json::from_slice::<Value>(&output).unwrap()["result"].clone();
+            assert_eq!(calls, 1);
+            assert_eq!(result["isError"], true);
+            assert!(!result.to_string().contains("private-text"));
+            if reply["type"] == "observed" {
+                assert_eq!(result["structuredContent"]["code"], "BackendMismatch");
+            } else {
+                assert_eq!(result["structuredContent"]["code"], reply["code"]);
+            }
+        }
+    }
+
+    #[test]
+    fn wda_handshake_and_catalog_are_read_only() {
         let replies = run(
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n",
             "",
@@ -948,7 +1122,7 @@ mod tests {
             "state":{"lock":"locked","wda_ready":true,"foreground_app":null}});
         let mut calls = 0;
         let mut output = Vec::new();
-        serve(
+        serve_wda(
             Cursor::new(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"handkite_status\",\"arguments\":{}}}\n"),
             &mut output,
             &device,
@@ -991,7 +1165,7 @@ mod tests {
         ] {
             let mut calls = 0;
             let mut output = Vec::new();
-            serve(
+            serve_wda(
                 Cursor::new(input),
                 &mut output,
                 &DeviceKey::new("phone").unwrap(),

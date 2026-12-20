@@ -1,6 +1,6 @@
 ---
 name: drive-handkite
-description: Drive an authorized local iPhone task through Handkite native MCP tools or its persistent Python client, using compact elements and deltas with image fallback.
+description: Read one authorized iPhone app with Handkite Runner. Use control tools only in a separately configured WDA session.
 ---
 
 # Drive Handkite from an agent
@@ -10,6 +10,17 @@ Use the installed `handkite` MCP server. If unavailable, import `Session` from
 do not discover a second device host, start a second runner, or rebuild just to
 find a client. Service startup and PIN-broker recovery belong to the device owner.
 
+Check `tools/list` and call `handkite_status`. Handkite Runner is the
+default. With `backend=native`, use `handkite_observe` with
+`{"tree_format":"outline","image":"omit"}`. For pixels request
+`{"image":"always"}`. A read-only revision cannot authorize input.
+Stop if the selected app is out of the foreground. Never switch to WDA
+or request a control lease to work around a native refusal.
+
+## Explicit WDA sessions only
+
+The rest of this guide applies when the owner has configured WDA and
+authorized input. Verify that the necessary tools are advertised.
 Acquire control explicitly, then observe. Default to
 `{"tree_format":"elements","image":"omit"}`. The Python client supplies
 these options and carries forward the last received revision. For raw MCP,

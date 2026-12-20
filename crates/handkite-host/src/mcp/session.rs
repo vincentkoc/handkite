@@ -11,6 +11,7 @@ pub(super) const CONTROL_TTL_MS: u64 = 120_000;
 
 #[derive(Default)]
 pub(super) struct Session {
+    pub(super) native: bool,
     pub(super) lease: Option<LeaseId>,
     acquisition_unknown: bool,
     pub(super) presentation: presentation::Cache,

@@ -23,6 +23,17 @@ class Fake(Session):
 
 
 class DriverTests(unittest.TestCase):
+    def test_native_reads_default_to_outlines_without_input_authority(self):
+        session = Fake([result({"metadata": {"revision": 4, "revision_scope": "read_only"}})])
+        self.assertEqual(session.command[1:], ["--service"])
+        session.call("handkite_observe")
+        self.assertEqual(session.calls[0][1]["arguments"], {"tree_format": "outline", "image": "omit"})
+        self.assertIsNone(session.revision)
+        self.assertFalse(session.control)
+        with self.assertRaisesRegex(DriverError, "explicit_acquire_required"):
+            session.call("handkite_home")
+        self.assertEqual(len(session.calls), 1)
+
     def test_notes_outcome_consumes_the_actual_observation_reply(self):
         from test_notes_delete_proof import fixtures
         creation, deletion, observation = fixtures()

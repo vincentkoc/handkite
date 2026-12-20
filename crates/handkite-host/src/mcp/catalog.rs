@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 #[derive(Clone, Copy, Default)]
 pub enum Capabilities {
     #[default]
+    NativeObservation,
     Observation,
     Navigation,
     ObservationAndNavigation,
@@ -58,6 +59,9 @@ impl Tool {
     }
 
     pub(super) fn allowed(self, capabilities: Capabilities) -> bool {
+        if matches!(capabilities, Capabilities::NativeObservation) {
+            return matches!(self, Self::Status | Self::Observe);
+        }
         match self {
             Self::TapAlert
             | Self::TapElement
@@ -184,7 +188,7 @@ pub(super) fn catalog(capabilities: Capabilities) -> Value {
         .filter_map(|(name, description)| {
             let tool = Tool::from_name(name)?;
             tool.allowed(capabilities).then(|| {
-                let schema = if matches!(tool, Tool::ObserveAlert | Tool::TapAlert) {
+                let mut schema = if matches!(tool, Tool::ObserveAlert | Tool::TapAlert) {
                     super::alert_tools::schema(tool)
                 } else if matches!(tool, Tool::TapElement | Tool::TextElement) {
                     super::target_tools::schema(tool == Tool::TextElement)
@@ -195,6 +199,16 @@ pub(super) fn catalog(capabilities: Capabilities) -> Value {
                 } else {
                     json!({"type": "object", "properties": {}, "additionalProperties": false})
                 };
+                let description = if matches!(capabilities,Capabilities::NativeObservation) {
+                    if tool==Tool::Observe {
+                        schema["properties"].as_object_mut().unwrap().remove("targets");
+                        schema["properties"]["tree_format"]=json!({"type":"string","enum":["full","compact","outline","omit"],"description":"Read the tree without assumptions about element visibility."});
+                        schema["properties"]["capture"]["description"]=json!("Return a paired tree and PNG, or image_only with tree_format=omit. The runner verifies both internally.");
+                        "Read the configured foreground app through Handkite Runner. Screen content is private. No input or target handles."
+                    } else {
+                        "Check the selected app without capturing the screen. Foreground state cannot establish whether the phone is unlocked."
+                    }
+                } else {description};
                 json!({"name": name, "description": description, "inputSchema": schema})
             })
         })

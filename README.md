@@ -2,66 +2,68 @@
 
 # Handkite
 
-Handkite lets a local client read and interact with one iPhone over USB.
-Start with a status check, inspect the screen, then decide whether to act.
-The Mac keeps the device connection and the control lease. Clients can use
-a local CLI or the Model Context Protocol (MCP).
+Handkite connects a Mac to one iPhone over USB. **Handkite Runner is the
+default.** Check whether your app is in front, read its accessibility
+tree and inspect a screenshot from the CLI or an MCP client.
+
+The native iPhone session is read-only. The Runner cannot verify that
+a physical phone is unlocked, so it grants no control lease or input
+targets. Handkite never falls back to another backend after a refusal.
 
 ## What goes where?
 
 | Where | Install | What it does |
 | --- | --- | --- |
-| iPhone | **Handkite Runner** | Runs the [pinned WebDriverAgent build](tools/wda/SOURCE.md) under XCTest. |
-| Apple Silicon Mac | `handkited` | Checks the selected phone, starts or attaches to WDA and owns the local socket. |
-| Same Mac | `handkitectl` or `handkite-mcp` | Sends requests to the service. The MCP bridge defaults to observation only. |
+| iPhone | **Handkite Runner** | Runs the native XCTest test plug-in for one selected app. |
+| Apple Silicon Mac | `handkited` | Pins the USB device, starts XCTest and owns the authenticated session. |
+| Same Mac | `handkitectl` or `handkite-mcp` | Reads status or the selected app's screen through a private socket. |
 
-**You need one runner on the iPhone.** This controller uses the WDA version.
-Runner Fixture is a separate test app. Skip it. A native XCTest build can
-have the same name and icon, but it speaks a different protocol.
+**Install one runner.** Runner Fixture is a counter used in tests. Your
+own app can already be on the phone. The native iOS project is maintained
+privately. This checkout builds the Mac client and service. You need
+access to a matching development-signed native build to use them together.
 
 ## Get connected
 
 1. Use a test iPhone you control. Trust the Mac over USB, enable Developer
    Mode and turn on **Settings → Developer → Enable UI Automation**.
-2. [Build and verify the runner](tools/wda/README.md) with Xcode and your
-   development team. Install the verified `HandkiteRunner-Runner.app`.
-   Record its full bundle identifier, including `.xctrunner`.
-3. [Build and install the Mac tools](RELEASE.md) with the pinned Rust
-   toolchain. [Configure one phone](docs/service.md) and check the service
-   layout. Keep the host configuration and device identifiers private.
-
-Once the service is running, try a read-only status request. In this
-example `phone` is the device key in your local configuration.
+2. Install the standalone native Runner for your team and phone. Verify
+   the wrapper ID ending in `.Tests.xctrunner` and the embedded
+   `HandkiteRunner.xctest`. The name and icon alone cannot identify it.
+3. [Build the Mac tools](RELEASE.md) and [configure one target app](docs/service.md).
+   Use the app's bundle ID. Keep device IDs and signing data private.
+4. Open that app on the phone and start `handkited`. If launchd already
+   runs the current service, use it.
 
 ```sh
-root="$HOME/Library/Application Support/Handkite"
-printf '%s\n' '{"method":"status","device":"phone"}' |
-  "$root/releases/current/handkitectl" --socket "$root/runtime/handkite.sock" request
+bin="$HOME/Library/Application Support/Handkite/releases/current"
+"$bin/handkitectl" --service status
+"$bin/handkitectl" --service observe
 ```
 
-A successful response reports the device key, revision, capture window
-and device state. It leaves the screenshot and accessibility tree out of
-the response. Keep foreground app information private.
+Look for `backend=native read_only=true`. Status checks foreground state
+without capturing the screen. Observe captures a tree and PNG and prints
+only a summary. Treat the foreground app name as private.
 
 ## Connect an MCP client
 
-Configure the client to start a local stdio process with the following
-command. Expand the path yourself if the client does not run a shell.
+Run the following stdio command. Expand the executable path yourself if
+your client does not run a shell.
 
 ```sh
-"$HOME/Library/Application Support/Handkite/releases/current/handkite-mcp" \
-  --service --capabilities observation
+"$HOME/Library/Application Support/Handkite/releases/current/handkite-mcp" --service
 ```
 
-Call `handkite_status` with `{}`, then `handkite_observe` for screen content.
-[The MCP guide](docs/mcp.md) covers capabilities, element selection,
-permission alerts and how to handle an uncertain result. The
-[Drive Handkite skill](skills/drive-handkite/SKILL.md) includes a compact
-client loop.
+Start with `handkite_status` and `{}`. To read text without returning an
+image, call `handkite_observe` with `{"tree_format":"outline","image":"omit"}`.
+See [MCP options](docs/mcp.md) and the [agent guide](skills/drive-handkite/SKILL.md).
 
-**Never replay an uncertain action.** Check the phone and get a fresh
-observation first. Keep PINs out of MCP. Optional local unlock is
-[configured separately](RELEASE.md#pin-unlock).
+## Existing WDA installations
+
+The [WDA compatibility setup](docs/service.md#use-wda-explicitly) remains
+available for workflows that need input. It requires an explicit backend
+choice and the matching WDA build. An old `wda_runner_bundle_id` by itself
+does not select WDA. Never replay uncertain input. Keep PINs out of MCP.
 
 ## Development
 

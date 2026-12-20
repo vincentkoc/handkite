@@ -14,8 +14,42 @@ bin="$HOME/Library/Application Support/Handkite/releases/current"
 "$bin/handkite-mcp" --service --capabilities observation
 ```
 
-The host chooses the available tools at launch. Use `tools/list` to inspect
-the active set. Do not expose the raw socket or WDA to a remote client.
+The protected config selects the backend. **Native sessions expose exactly
+two tools**. `handkite_status` checks the configured app without a screen
+capture. `handkite_observe` reads that app while it is in front. Use
+`tools/list` to check the active set.
+
+| Goal | Tool | Arguments |
+| --- | --- | --- |
+| Check foreground state | `handkite_status` | `{}` |
+| Read text without returning pixels | `handkite_observe` | `{"tree_format":"outline","image":"omit"}` |
+| Inspect the tree and PNG | `handkite_observe` | `{}` |
+| Return only the PNG and metadata | `handkite_observe` | `{"capture":"image_only","tree_format":"omit"}` |
+
+Native replies carry `backend=native`, `revision_scope=read_only` and
+an empty `allowed_actions` list. A revision can help compare reads.
+It gives no input authority. The native bridge rejects control profiles,
+element handles and the visible-only `elements` view. The Runner validates
+the full capture even if the client omits an image or tree. A missing
+visibility fact stays unknown.
+
+The [Python driver](../tools/handkitectl.py) defaults to observation.
+From a checkout, try a single request with the installed service.
+
+```sh
+printf '%s\n' '{"tool":"handkite_status","arguments":{}}' | python3 -B tools/handkitectl.py
+```
+
+For an explicit local socket, `--socket PATH --device DEVICE_KEY` selects
+the native protocol. Its requests fail against a legacy WDA daemon.
+Keep the socket, images and app data private.
+
+## Optional WDA tools
+
+The remaining sections apply to [explicit WDA sessions](service.md#use-wda-explicitly).
+Use `--service` with `backend` set to `wda` or, for a manual local endpoint,
+`--wda-socket PATH --device DEVICE_KEY`. Request only the capabilities
+needed for the task. A native refusal never switches protocols.
 
 | Capabilities | What the client can request |
 | --- | --- |
@@ -24,14 +58,13 @@ the active set. Do not expose the raw socket or WDA to a remote client.
 | `observation,navigation` | Read the device and use the navigation tools |
 | `observation,navigation,interaction` | Also launch apps by ID, select targets, use gestures, enter text and answer supported notification prompts |
 
-For a single read-only request from a checkout, use the
-[Python client](../tools/handkitectl.py). This example explicitly selects
-the observation profile. The client's default command requests interaction.
+For an authorized WDA interaction session, pass an explicit command
+to the Python client.
 
 ```sh
 bin="$HOME/Library/Application Support/Handkite/releases/current"
-printf '%s\n' '{"tool":"handkite_status","arguments":{}}' |
-  python3 -B tools/handkitectl.py -- "$bin/handkite-mcp" --service --capabilities observation
+python3 -B tools/handkitectl.py -- "$bin/handkite-mcp" --service \
+  --capabilities observation,navigation,interaction
 ```
 
 The client takes one JSON object per line. A persistent session keeps its

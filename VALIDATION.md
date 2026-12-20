@@ -25,24 +25,37 @@ also checks ACLs on a temporary fixture. If a test fails on inherited
 permissions, check the fixture and its parent directories before making
 any change. Keep the production access checks intact.
 
+## Check the native integration on a simulator
+
+If you have the private Runner checkout, follow its
+`docs/verification.md` instructions for `Tools/controller_check.py`.
+The test uses this checkout's library test executable, CLI and MCP client
+against an isolated simulator running the standalone Runner and a sample
+app. It checks that exactly two tools are available and that one session
+can read both status and the sample screen. It does not exercise USB,
+launchd or device signing.
+
 ## Check a dedicated phone
 
-1. Record the host revision, selected release, [WDA source](tools/wda/SOURCE.md)
-   and signed app before testing. Keep device IDs, configuration, profiles,
+1. Record the host revision, selected backend, Runner revision and signed
+   app before testing. Keep device IDs, configuration, profiles,
    logs and screen content private.
 2. Follow the [service guide](docs/service.md) with one selected USB
-   device, one owner and the verified WDA version of Handkite Runner.
+   device, one owner and the matching native Handkite Runner.
    Runner Fixture is unnecessary for these checks.
 3. Try [status](README.md#get-connected), then a read-only observation.
-   Confirm the selected phone and foreground app. Stop on identity drift,
-   an unknown lock state or an unexpected prompt.
-4. For a test that needs input, use disposable data and one authorized
+   Confirm the selected phone, foreground app, `backend=native` and
+   read-only scope. The iPhone lock state stays uncertain. Stop on
+   identity drift or any unexpected prompt.
+4. For a separate [WDA test](docs/service.md#use-wda-explicitly) that needs input,
+   verify the [WDA source](tools/wda/SOURCE.md) and lock state first.
+   Use disposable data and one authorized
    action. Check the resulting state separately. Keep interrupted and
    unconfirmed attempts in the report. Never repeat an uncertain action.
 5. Verify cleanup and shutdown before starting another trial. Test loss
    of the service, loss of the runner and reconnect separately.
 
-### Diagnose the first target observation
+### Diagnose the first WDA target observation
 
 When a fresh `handkite_observe` request with `targets=true` and no
 `since_revision` returns `AdapterTargetCapture`, check
@@ -53,7 +66,11 @@ timeouts may leave no diagnostic.
 
 ## Measure a workflow
 
-Use [the MCP benchmark](tools/benchmark_mcp.py) with the active service
+The following input and target benchmarks require an explicit WDA
+session. For native read timing, use the simulator check above or record
+status and paired screen reads separately on a dedicated phone.
+
+Use [the MCP benchmark](tools/benchmark_mcp.py) with the active WDA service
 and one persistent client. Enable `HANDKITE_TIMINGS=1` for the service
 before starting. The benchmark enables timings for its MCP child.
 Check both traces and keep setup separate from the measured calls.

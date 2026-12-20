@@ -19,7 +19,7 @@ fn request(arguments: Value) -> Value {
 fn call(request: &Value, captured: &[u8]) -> Value {
     let mut output = Vec::new();
     let mut calls = 0;
-    serve(
+    serve_wda(
         Cursor::new(format!("{request}\n")),
         &mut output,
         &DeviceKey::new("phone").unwrap(),
@@ -257,7 +257,7 @@ fn strict_arguments_refuse_before_exchange_in_both_validators() {
 "#
         );
         let mut output = Vec::new();
-        serve(Cursor::new(input), &mut output, &device, |_| {
+        serve_wda(Cursor::new(input), &mut output, &device, |_| {
             panic!("duplicate arguments exchanged")
         })
         .unwrap();
@@ -405,7 +405,7 @@ fn oversized_compact_fallback_returns_an_error_without_closing_the_session() {
         json!({"jsonrpc":"2.0","id":3,"method":"tools/list"})
     );
     let mut calls = 0;
-    serve(
+    serve_wda(
         Cursor::new(input),
         &mut output,
         &DeviceKey::new("phone").unwrap(),
@@ -479,7 +479,7 @@ fn failed_or_oversized_responses_cannot_supply_a_delta_baseline() {
             .map(|request| format!("{request}\n"))
             .collect();
         let mut output = Vec::new();
-        serve(Cursor::new(input), &mut output, &device, |_| {
+        serve_wda(Cursor::new(input), &mut output, &device, |_| {
             Ok(replies.pop_front().unwrap())
         })
         .unwrap();
