@@ -195,6 +195,27 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(session.targets,[b])
         self.assertEqual(session.revision,9)
 
+    def test_step_keeps_next_inventory_and_stops_after_lost_readback(self):
+        first = {"target_id": "t_" + "a" * 32}
+        second = {"target_id": "t_" + "b" * 32}
+        session = Fake([
+            result({"target_only": True, "revision": 7, "targets": [first]}),
+            result({"target_only": True, "revision": 8, "effect": "changed", "targets_delta": {
+                "base_revision": 7, "changed": [], "added": [second], "removed": [first["target_id"]]}}),
+            result({"effect": "pending", "readback": "unavailable"}, error=True),
+        ])
+        session.control = True
+        session.observe_targets()
+        session.step(first["target_id"])
+        self.assertEqual(session.calls[1][1], {"name": "handkite_step", "arguments": {
+            "expected_revision": 7, "target_id": first["target_id"], "response": {"image": "omit"}}})
+        self.assertEqual(session.targets, [second])
+        session.step(second["target_id"])
+        self.assertEqual(session.calls[2][1]["arguments"]["expected_revision"], 8)
+        with self.assertRaisesRegex(DriverError, "observe_targets_required"):
+            session.step(second["target_id"])
+        self.assertEqual(len(session.calls), 3)
+
     def test_mismatched_native_delta_refuses_without_replay(self):
         session=Fake([result({"target_only":True,"revision":9,"targets_delta":{"base_revision":8,"removed":[],"added":[],"changed":[]}})])
         with self.assertRaisesRegex(DriverError,"target_delta_baseline_lost"):

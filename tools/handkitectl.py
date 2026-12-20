@@ -129,7 +129,7 @@ class Session:
         if tool in {"handkite_observe_alert", "handkite_tap_alert"}:
             return self._call_alert(tool, args)
         self.alert_revision, self.alert = None, None
-        target_action = tool in {"handkite_tap_element", "handkite_text_element"}
+        target_action = tool in {"handkite_step", "handkite_tap_element", "handkite_text_element"}
         action = tool not in {"handkite_status", "handkite_observe", "handkite_acquire_control", "handkite_release_control"}
         if action:
             if not self.control:
@@ -256,6 +256,12 @@ class Session:
     def observe_targets(self):
         """Opt in to native one-use handles, distinct from presentation eN IDs."""
         return self.call("handkite_observe", {"targets": True, "tree_format": "elements", "image": "omit"})
+
+    def step(self, target_id, *, image="omit"):
+        """Tap once with the current target revision and read the correlated result."""
+        if self.target_revision is None or self.revision != self.target_revision:
+            raise DriverError("observe_targets_required")
+        return self.call("handkite_step", {"target_id": target_id, "response": {"image": image}})
 
     def observe_notes_delete_proof(self, creation, deletion):
         """One read-only outcome check; never searches, taps, or retries.
