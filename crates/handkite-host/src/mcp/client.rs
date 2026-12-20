@@ -1,4 +1,5 @@
 //! Persistent CLI and Live use the same serial client and embedded MCP session.
+mod attended;
 mod driver;
 mod live;
 mod transport;
@@ -97,6 +98,10 @@ struct Options<'a> {
     prefetch: bool,
     status: bool,
     live: bool,
+    attended: Option<(&'a str, &'a str)>,
+    apps: Vec<&'a str>,
+    usb: bool,
+    input: bool,
 }
 
 impl<'a> Options<'a> {
@@ -120,10 +125,14 @@ impl<'a> Options<'a> {
             prefetch: false,
             status: false,
             live,
+            attended: None,
+            apps: vec![],
+            usb: false,
+            input: false,
         };
         let mut seen = HashSet::new();
         while let Some((flag, rest)) = args.split_first() {
-            require(seen.insert(flag))?;
+            require(flag == "--also" || seen.insert(flag))?;
             args = rest;
             let mut value = || {
                 let (v, tail) = args.split_first().ok_or_else(invalid)?;
@@ -173,6 +182,13 @@ impl<'a> Options<'a> {
                 }
                 "--limit" if live => opt.limit = value()?.parse().map_err(|_| invalid())?,
                 "--seconds" if live => opt.seconds = value()?.parse().map_err(|_| invalid())?,
+                "--attended" if live => {
+                    opt.attended = Some((value()?, value()?));
+                    opt.apps.push(value()?);
+                }
+                "--also" if live && opt.attended.is_some() => opt.apps.push(value()?),
+                "--usb" if live => opt.usb = true,
+                "--allow-input" if live => opt.input = true,
                 "--allow-taps" if live => opt.taps = true,
                 "--status-only" if live => opt.status = true,
                 "--share-screen" if live => opt.video = true,
@@ -193,6 +209,21 @@ impl<'a> Options<'a> {
                     && (!opt.prefetch || opt.video)
                     && (!opt.status || !(opt.video || opt.taps || opt.local)),
             )?;
+            if let Some((program, selection)) = opt.attended {
+                require(
+                    opt.input
+                        && opt.apps.len() <= 16
+                        && !opt.taps
+                        && opt.endpoint.is_none()
+                        && !opt.status
+                        && opt.bin_dir.is_none()
+                        && std::path::Path::new(program).is_absolute()
+                        && std::path::Path::new(selection).is_absolute(),
+                )?;
+                opt.taps = true;
+            } else {
+                require(!opt.input && !opt.usb)?;
+            }
             if opt.taps {
                 opt.capabilities = Capabilities::ObservationNavigationInteraction;
             }
@@ -203,7 +234,23 @@ impl<'a> Options<'a> {
 
 async fn execute(mut opt: Options<'_>) -> io::Result<()> {
     let tasks = live::tasks(&opt).await?;
-    let mut transport = if let Some(argv) = opt.command {
+    let mut transport = if let Some((program, selection)) = opt.attended {
+        let mut argv = vec![
+            program.to_owned(),
+            "mcp".into(),
+            "--selection".into(),
+            selection.to_owned(),
+            "--share-screen".into(),
+            "--allow-touch".into(),
+        ];
+        if opt.usb {
+            argv.extend(["--transport".into(), "usb".into()]);
+        }
+        for &app in &opt.apps {
+            argv.extend(["--live-app".into(), app.to_owned()]);
+        }
+        Transport::pipe(&argv, opt.budget).await?
+    } else if let Some(argv) = opt.command {
         Transport::pipe(argv, opt.budget).await?
     } else {
         Transport::embedded(
@@ -227,7 +274,9 @@ async fn execute(mut opt: Options<'_>) -> io::Result<()> {
             }
         } => r
     };
-    transport.close().await?;
+    // An interrupted attended session gives the paired owner up to 14s to stop XCTest.
+    let grace = if opt.attended.is_some() { 16 } else { 3 };
+    transport.close(Duration::from_secs(grace)).await?;
     result
 }
 
@@ -235,6 +284,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
     if matches!(args,[_,flag] if flag=="--help") {
         println!("handkitectl client [ENDPOINT] [--capabilities PROFILE] [--timeout SECONDS] [-- MCP_COMMAND ...]
 handkitectl live [ENDPOINT] [--status-only] [--task-stdin | --tasks-stdin] [--local-first] [--allow-taps] [--share-screen [--bin-dir FEED_DIR] [--prefetch]] [--limit STEPS] [--seconds SECONDS] [--agent PROGRAM ...]
+handkitectl live --attended HKR SELECTION APP --allow-input [--also BUNDLE] [--usb] [--share-screen] --agent PROGRAM ...
 ENDPOINT defaults to --service or use (--socket | --wda-socket) PATH --device DEVICE_KEY");
         return Ok(());
     }

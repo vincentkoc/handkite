@@ -249,7 +249,7 @@ impl Transport {
         Ok(response["result"].take())
     }
 
-    pub(super) async fn close(self) -> io::Result<()> {
+    pub(super) async fn close(self, grace: Duration) -> io::Result<()> {
         match self.route {
             Route::Embedded(tx, worker) => {
                 drop(tx);
@@ -258,7 +258,7 @@ impl Transport {
             Route::Pipe(mut child, output) => {
                 drop(child.stdin.take());
                 drop(output);
-                if timeout(Duration::from_secs(3), child.wait()).await.is_err() {
+                if timeout(grace, child.wait()).await.is_err() {
                     child.kill().await?;
                 }
             }

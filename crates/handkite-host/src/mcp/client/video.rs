@@ -47,6 +47,12 @@ impl Adaptive {
         self.due = Instant::now();
     }
 
+    pub fn current(&self, id: Option<u64>) -> bool {
+        self.previous.is_some()
+            && id == Some(self.sequence)
+            && self.sent.elapsed() <= Duration::from_secs(2)
+    }
+
     pub fn packet(&mut self, jpeg: String, revision: Option<u64>) -> Option<(bool, Value)> {
         // A change in encoder settings alone must never trigger a tree refresh.
         let comparable = self

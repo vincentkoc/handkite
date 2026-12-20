@@ -253,7 +253,9 @@ impl Agent {
                     } => {
                         let start = tokio::time::Instant::now();
                         let app = view["app"].as_str().ok_or_else(invalid)?;
-                        let jpeg = phone.transport.preview(&session.device, app, stream.level).await?;
+                        let jpeg = if session.attended.is_some() {
+                            super::attended::preview(phone,stream.level).await?
+                        } else {phone.transport.preview(&session.device, app, stream.level).await?};
                         let bytes = jpeg.len();
                         if let Some((changed, packet)) = stream.packet(jpeg, session.revision) {
                             if self.prefetch && !prefetched && changed && session.remaining > 1 {
@@ -264,6 +266,11 @@ impl Agent {
                             send(&mut self.input, &packet).await?;
                         }
                         stream.pace(start, bytes);
+                        // If capture consumed the whole interval, let the agent
+                        // answer before an encoder change replaces its frame.
+                        if session.attended.is_some() {
+                            stream.due = stream.due.max(tokio::time::Instant::now() + Duration::from_millis(25));
+                        }
                         continue;
                     }
                     packet = frame(&mut self.video, session.revision) => {
@@ -299,6 +306,17 @@ impl Agent {
                         && session.remaining > 0,
                 )?;
                 let count = cmd.as_object().ok_or_else(invalid)?.len();
+                if session.attended.is_some() && kind != "refresh" {
+                    match &self.native_video {
+                        Some(video) if view.get("foreground").is_none() => {
+                            require(video.current(cmd["frame_id"].as_u64()))?;
+                        }
+                        _ => require(cmd.get("frame_id").is_none())?,
+                    }
+                    prefetched = false;
+                    superseded = None;
+                    break super::attended::input(&view, &cmd)?;
+                }
                 break match kind {
                     "refresh" if count == 3 => Step::Refresh,
                     "status" if count == 3 => Step::Status,
@@ -352,6 +370,9 @@ pub(super) async fn run(
     }
     if let Some(agent) = agent {
         agent.close().await?;
+    }
+    if session.attended.is_some() {
+        super::attended::disconnect(phone).await?;
     }
     let mut result =
         serde_json::to_vec(&json!({"status":status,"steps":opt.limit-session.remaining}))?;
