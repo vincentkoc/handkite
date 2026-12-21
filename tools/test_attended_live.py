@@ -10,7 +10,8 @@ from pathlib import Path
 CLI = Path(__file__).resolve().parents[1] / "target/debug/handkitectl"
 PEER = r"""
 import json,sys
-assert sys.argv[1:] == ["mcp","--selection","/selection","--share-screen","--allow-touch","--transport","usb","--live-app","app.one","--live-app","app.two"]
+expected = ["mcp","--selection","/selection","--share-screen","--allow-touch","--transport","usb","--live-app","app.one","--live-app","app.two"]
+assert sys.argv[1:] == (expected if scoped else expected[:-2])
 app,seq,foreground="app.one",0,True
 for raw in sys.stdin:
     q=json.loads(raw)
@@ -24,6 +25,7 @@ for raw in sys.stdin:
         if name=="handkite_connect":
             assert args=={"bundle":app}
             data=dict(connected=True,app=app)
+            if all_apps: data["all_apps"]=True
         elif name=="handkite_disconnect": data=dict(connected=False)
         elif name in ("handkite_view","handkite_invoke"):
             if name=="handkite_invoke":
@@ -64,10 +66,11 @@ print('{"type":"stop"}',flush=True)
 
 @unittest.skipUnless(CLI.is_file(), "build handkitectl")
 class AttendedLive(unittest.TestCase):
-    def exercise(self, agent):
+    def exercise(self, agent, *, scoped=True, all_apps=False):
         with tempfile.TemporaryDirectory() as root:
             peer = Path(root) / "hkr"
-            peer.write_text(f"#!{sys.executable}\n" + PEER)
+            flags = f"scoped={scoped!r}\nall_apps={all_apps!r}\n"
+            peer.write_text(f"#!{sys.executable}\n" + flags + PEER)
             peer.chmod(0o700)
             return subprocess.run(
                 [
@@ -77,8 +80,7 @@ class AttendedLive(unittest.TestCase):
                     peer,
                     "/selection",
                     "app.one",
-                    "--also",
-                    "app.two",
+                    *(["--also", "app.two"] if scoped else []),
                     "--allow-input",
                     "--share-screen",
                     "--usb",
@@ -95,6 +97,12 @@ class AttendedLive(unittest.TestCase):
         result = self.exercise(AGENT)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"steps": 6, "status": "agent_stopped"})
+
+    def test_launch_unlisted_app_requires_all_apps_on_connection(self):
+        self.assertNotEqual(self.exercise(AGENT, scoped=False).returncode, 0)
+        result = self.exercise(AGENT, scoped=False, all_apps=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["steps"], 6)
 
     def test_stale_video(self):
         result = self.exercise(AGENT.replace('read()["frame_id"]', 'read()["frame_id"] + 1'))
