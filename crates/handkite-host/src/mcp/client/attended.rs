@@ -44,6 +44,7 @@ pub(super) async fn disconnect(phone: &mut Driver<'_>) -> io::Result<()> {
 
 pub(super) struct Live {
     apps: Vec<String>,
+    all_apps: bool,
     bundle: String,
     frame: Option<String>,
     revision: u64,
@@ -62,6 +63,7 @@ impl Live {
         }
         require(status["connected"] == true && status["app"] == bundle)?;
         Ok(Self {
+            all_apps: status["all_apps"] == true,
             apps: opt.apps.iter().map(|s| s.to_string()).collect(),
             bundle: bundle.into(),
             frame: None,
@@ -88,7 +90,7 @@ impl Live {
             args["frame"] = json!(self.frame.take().ok_or_else(invalid)?);
             if args["action"] == "launch" {
                 let app = args["value"].as_str().ok_or_else(invalid)?;
-                require(self.apps.iter().any(|s| s == app))?;
+                require(self.all_apps || self.apps.iter().any(|s| s == app))?;
                 self.bundle = app.into();
             }
             let r = call(phone, "handkite_invoke", args).await?;

@@ -41,8 +41,8 @@ and replaces the previous view. Foreground state cannot establish unlock.
 ## Attended Live
 
 For a supervised iPhone test, install a matching standalone Runner and its
-`hkr` host. Keep the test app in front and use a private device selection
-file with only the paired device and Runner root. Use the absolute paths
+`hkr` host. Use a private selection file with the paired device and Runner
+root. Keep the starting app in front for a scoped session. Use the absolute paths
 to the trusted executable and file. This starts a separate native XCTest
 session and needs exclusive access to the device.
 
@@ -51,11 +51,22 @@ session and needs exclusive access to the device.
   --allow-input --usb --share-screen --agent my-agent
 ```
 
-Omit `--usb` for paired Wi-Fi. Add `--also org.example.Second` before
-`--agent` to permit another test app. Only list apps you intend to control.
+Omit `--usb` for paired Wi-Fi. The private selection file controls app access.
+
+- With `"allow_apps":true`, start in any installed app, including Safari
+  (`com.apple.mobilesafari`). Use `launch` with another installed bundle ID
+  on the same connection. No `--also` list is needed. Runner checks installation
+  before switching and verifies the foreground app afterward.
+- With `"allow_browser":true`, open Safari first. Only Safari is available.
+- With neither flag, start in a development app. Add `--also org.example.Second`
+  before `--agent` to permit another development app.
+
+The flags are mutually exclusive. The host releases XCTest after 45 seconds
+without a successful device call. Reconnect to start a fresh session.
+
 Use test data. The agent receives the app tree and its field values.
-`--share-screen` adds adaptive JPEG frames. Runner still checks original
-screenshots for input when agent video is off.
+`--share-screen` adds adaptive JPEG frames. Runner checks original
+screenshots for taps and swipes even when agent video is off.
 
 An attended view has `backend: "attended"` and an array of accessibility
 nodes. For each input include the current `view_id` and `revision`. With
@@ -71,7 +82,8 @@ A target is a current `target_id` or an exact unique `label`.
 | `home` | None. Video pauses and the view reports `foreground: false`. |
 | `launch` | Approved app `bundle`. From Home omit `frame_id`. |
 
-Tap the editor first and wait for the software keyboard. Secure fields
+Tap the editor first and wait for the software keyboard. Send a whole
+string in one `text` command using the new target for the same editor. Secure fields
 block input. For a recognized notification prompt, let the owner decide
 on the phone and refresh. The agent cannot answer it. Each input consumes
 one five-second view. A preview never extends it. The host stops on stale
